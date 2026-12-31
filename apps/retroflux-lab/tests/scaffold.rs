@@ -76,7 +76,8 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(manifest.contains("name = \"test-port2\""));
     assert!(read("libretro/Cargo.toml").contains("name = \"test-port2-libretro\""));
     let cargo: toml::Table = toml::from_str(&manifest).unwrap();
-    let rev = "c86a574b6047672bc5b430201db75924fea4866c";
+    let git = "https://github.com/nchapman/retroflux-sdk.git";
+    let rev = "89f5a67b81629aa1133f30fd260a24df1c7f2566";
     for name in [
         "retroflux-core",
         "retroflux-state",
@@ -85,20 +86,37 @@ fn creates_an_independent_project_without_running_tools() {
         "retroflux-libretro-export",
         "retroflux-test-host",
     ] {
-        assert_eq!(
-            cargo["workspace"]["dependencies"][name]["rev"].as_str(),
-            Some(rev)
+        let dependency = &cargo["workspace"]["dependencies"][name];
+        assert_eq!(dependency["git"].as_str(), Some(git));
+        assert_eq!(dependency["rev"].as_str(), Some(rev));
+    }
+    let launcher = read("tools/lab.sh");
+    assert!(launcher.contains(&format!("rev={rev}\n")));
+    assert!(launcher.contains(&format!("--git {git} ")));
+    let docs = format!("https://github.com/nchapman/retroflux-sdk/blob/{rev}/");
+    for (path, target) in [
+        ("README.md", "CORE_SDK.md"),
+        ("README.md", "docs/pgo.md"),
+        ("PLAN.md", "docs/port-verification.md"),
+        ("PLAN.md", "docs/authoring-patterns.md"),
+        ("PLAN.md", "crates/retroflux-disc/README.md"),
+        ("PLAN.md", "crates/retroflux-worker/src/lib.rs"),
+        ("docs/quality.md", "docs/native-workloads.md"),
+    ] {
+        assert!(
+            read(path).contains(&format!("{docs}{target}")),
+            "{path}: {target}"
         );
     }
-    assert!(read("tools/lab.sh").contains(&format!("rev={rev}\n")));
-    assert!(read("README.md").contains(rev));
-    assert!(read("PLAN.md").contains(rev));
     assert!(!manifest.contains("license ="));
     assert!(read("libretro/src/lib.rs").contains("export_core!"));
     assert!(read("tests/headless.rs").contains("native_test_port2"));
     assert!(read("examples/bench.rs").contains("native_test_port2"));
     assert!(!root.join("tools/bench_compare.py").exists());
     let policy: toml::Table = toml::from_str(&read("deny.toml")).unwrap();
+    let allowed = policy["sources"]["allow-git"].as_array().unwrap();
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed[0].as_str(), Some(git));
     assert_eq!(policy["sources"]["required-git-spec"].as_str(), Some("rev"));
     for path in [".git", "target", "retroflux.local.toml"] {
         assert!(!root.join(path).exists());

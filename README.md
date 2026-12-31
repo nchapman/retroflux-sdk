@@ -62,8 +62,8 @@ error. Remove `--candidate-option pulse_stride=2` to see a match.
 See [workspace boundaries](docs/architecture.md), [design principles](docs/design.md)
 and [core release gates](docs/releases.md). Run `mise run check` for the
 locked build, tests, lints and documentation checks. Run `mise run scaffold:check`
-to also build a generated project against its published pin. The starter
-still pins the original Git repository until a standalone SDK revision is public.
+to build a generated project and run its Lab launcher against the same
+published revision of this repository.
 
 **Only load trusted cores.** Even inspecting a library executes native code.
 Keep private media, firmware, saves and captures out of the repository.

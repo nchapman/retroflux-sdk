@@ -2,11 +2,10 @@
 
 Level 0: a synthetic moving bar and stereo tone, not a system emulator.
 `src/machine.rs` owns deterministic state, `src/lib.rs` adapts it to the
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/{{retroflux_rev}}/CORE_SDK.md),
+[Retroflux SDK](https://github.com/nchapman/retroflux-sdk/blob/{{retroflux_rev}}/CORE_SDK.md),
 and `libretro/` exports the same implementation. No ROM or reference required.
 
-Install mise and a C compiler/linker (on Linux also install `pkg-config`,
-`libasound2-dev` and `libudev-dev`). Review `mise.toml`, then run:
+Install mise, a C11 compiler and a linker. Review `mise.toml`, then run:
 
 ```sh
 mise trust
@@ -33,7 +32,7 @@ retroflux run --core target/release/lib{{crate}}_libretro.dylib --headless --fra
 
 Optional: with trusted local paths, frozen suites, Python 3.12+ and
 `rustup component add llvm-tools`, run `mise run pgo:record` to create a
-[play profile](https://github.com/nchapman/retroflux/blob/{{retroflux_rev}}/docs/pgo.md)
+[play profile](https://github.com/nchapman/retroflux-sdk/blob/{{retroflux_rev}}/docs/pgo.md)
 and `mise run pgo:check` to check it. Use `RETROFLUX_PGO=1 mise run build:export`
 to apply it. The same switch works with `verify` and `bench:suite`. Without
 the switch, exports ignore profiles.

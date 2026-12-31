@@ -55,6 +55,33 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// A one-pixel lease for testing consumers without a platform GPU bridge.
+    /// The device and queue must be paired. Works with the wgpu noop backend.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_lease(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Test frame"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        Self {
+            texture: Arc::new(texture),
+            device: device.clone(),
+            queue: queue.clone(),
+            capture: Arc::default(),
+        }
+    }
+
     /// Return unfiltered, top-down RGBA, not the scaled or composited window.
     pub fn pixels(&self) -> Option<&[u8]> {
         self.capture.get_or_init(|| self.readback()).as_deref()

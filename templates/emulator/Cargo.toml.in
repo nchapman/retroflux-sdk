@@ -3,12 +3,12 @@ members = ["libretro"]
 resolver = "3"
 
 [workspace.dependencies]
-retroflux-core = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
-retroflux-state = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
-retroflux-trace = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
-retroflux-libretro-export = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
-retroflux-sdk = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
-retroflux-test-host = { git = "https://github.com/nchapman/retroflux.git", rev = "{{retroflux_rev}}" }
+retroflux-core = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "{{retroflux_rev}}" }
+retroflux-state = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "{{retroflux_rev}}" }
+retroflux-trace = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "{{retroflux_rev}}" }
+retroflux-libretro-export = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "{{retroflux_rev}}" }
+retroflux-sdk = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "{{retroflux_rev}}" }
+retroflux-test-host = { git = "https://github.com/nchapman/retroflux-sdk.git", rev = "{{retroflux_rev}}" }
 
 [workspace.package]
 version = "0.1.0"

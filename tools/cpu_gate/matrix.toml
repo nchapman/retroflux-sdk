@@ -1,45 +1,45 @@
 # Trusted guest snapshots. Change both sides of a toolkit comparison together.
 [gb]
 probes = ["DMG CPU CB arithmetic", "CGB busy 2x"]
-revision = "59826d8aaf6c5b060c76c863421f8a0bdf3f27f8"
+revision = "1e91d3b619bb0410eff93cd9017ec28416b8fc00"
 samples = ["v1", "cgb-v1"]
 cpus = ["SM83"]
 
 [gba]
 probes = ["thumb-keypad", "arm-iwram"]
-revision = "9cd9c067ea23a2bb96c91ac654069e558f4d920d"
+revision = "b3cf7e15123f2aa2256f157b4a03733706a42125"
 samples = ["gba"]
 cpus = ["ARM7TDMI"]
 
 [genesis]
 probes = ["z80-prefix", "m68k-ea"]
-revision = "22131c846e81a49a6498b3c7b0573ee3cc582731"
+revision = "ece3046a5cf79cef0fa2af47bbf40c1d4431ed5e"
 samples = ["sms", "gg", "genesis"]
 cpus = ["Z80", "68000"]
 
 [nes]
 probes = ["nrom/cpu-indexed"]
-revision = "6b61aadb4570eea14c91c1baa731aa09bf824422"
+revision = "ca273a1f95af45b30591d4979b58fd4411114a9e"
 samples = ["ntsc"]
 cpus = ["2A03"]
 
 [snes]
 probes = ["lorom-65c816-spc700"]
-revision = "a82fe01194c2bbce5126550973972a50867535a3"
+revision = "24fa5c2890c83609201dfcb4d7880e458472371c"
 samples = ["ntsc"]
 cpus = ["65C816", "SPC700"]
 
 [psx]
 probes = ["psx/cpu/integer-load-branch"]
-revision = "4c7cad97b5fb13ceab971f712adb3d7da77df785"
+revision = "8bb51212b8bf0c6024bfb8e7025d28781daed78e"
 cpus = ["R3000A"]
 
 [dc]
 probes = ["dc/sh4", "dc/arm7"]
-revision = "642fb75a0c4f7e951c058a9377fc877c945110b7"
+revision = "acaf5afa71a8d8a1c879e99f4e3b43327f6f74a0"
 cpus = ["SH-4", "ARM7DI"]
 
 [ng]
 probes = ["ng/m68k-z80"]
-revision = "b074b372e5b8de74dbf8ca61fd9278e983c91945"
+revision = "5f563d9a3c281ad57c9923f46465fc32d3f162a9"
 cpus = ["68000", "Z80"]

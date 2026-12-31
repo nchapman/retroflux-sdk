@@ -37,6 +37,19 @@ fn captured_bgra_lease_returns_opaque_rgba_bytes() {
 }
 
 #[test]
+fn test_lease_supports_sampling_and_capture() {
+    let (device, queue) = wgpu::Device::noop(&Default::default());
+    let lease = Frame::test_lease(&device, &queue);
+    assert!(
+        lease
+            .texture
+            .usage()
+            .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+    );
+    assert_eq!(lease.pixels().unwrap().len(), 4);
+}
+
+#[test]
 fn odd_width_capture_has_exact_length_opaque_alpha_and_shared_storage() {
     // The noop backend validates copy layout and implements buffer mapping,
     // not texture contents. Check the capture contract, not rendered colors.

@@ -31,10 +31,11 @@ mise run build:export
 
 The first build needs the pinned public SDK revision and Cargo dependencies
 online or cached. The [starter manifest](../templates/emulator/Cargo.toml.in)
-still uses the original `nchapman/retroflux` Git source, not an unpublished
-`nchapman/retroflux-sdk` revision. Keep the generated `Cargo.lock`. `check` tests a synthetic
-Pulse-style bar and tone. `build:export` builds the locked workspace in
-release mode, including the libretro candidate under `target/release/`.
+and [Lab launcher](../templates/emulator/tools/lab.sh) pin the same commit of
+`https://github.com/nchapman/retroflux-sdk.git`. Keep the generated `Cargo.lock`.
+`check` tests a synthetic Pulse-style bar and tone. `build:export` builds the
+locked workspace in release mode, including the libretro candidate under
+`target/release/`.
 `src/machine.rs` owns the machine, `src/lib.rs` adapts it to the SDK and
 `libretro/` exports it. No system has been emulated yet.
 The starter notice does not choose an emulator license.

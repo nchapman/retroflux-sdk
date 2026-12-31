@@ -42,9 +42,6 @@ impl GlesFrame {
 enum External {
     #[cfg(feature = "gpu")]
     Gpu(retroflux_gpu::Frame),
-    // Exercise lease delivery without a platform-specific GPU bridge.
-    #[cfg(all(test, feature = "gpu"))]
-    TestTexture(Arc<wgpu::Texture>),
     #[cfg(feature = "gles")]
     Gles(GlesFrame),
 }
@@ -55,10 +52,6 @@ impl External {
         #[cfg(feature = "gpu")]
         if let Some(frame) = resource.downcast_ref::<retroflux_gpu::Frame>() {
             return Some(Self::Gpu(frame.clone()));
-        }
-        #[cfg(all(test, feature = "gpu"))]
-        if let Some(texture) = resource.downcast_ref::<Arc<wgpu::Texture>>() {
-            return Some(Self::TestTexture(texture.clone()));
         }
         #[cfg(feature = "gles")]
         if let Some(frame) = resource.downcast_ref::<GlesFrame>() {
@@ -216,8 +209,6 @@ impl SoftwareVideo {
     pub fn take_texture(&mut self) -> Option<Arc<wgpu::Texture>> {
         match self.external.take() {
             Some(External::Gpu(frame)) => Some(frame.texture),
-            #[cfg(test)]
-            Some(External::TestTexture(texture)) => Some(texture),
             other => {
                 self.external = other;
                 None

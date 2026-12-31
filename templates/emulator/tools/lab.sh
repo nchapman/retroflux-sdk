@@ -15,7 +15,7 @@ esac
 root="$cache/retroflux/lab/$rev"
 lab="$root/bin/retroflux-lab"
 if [ ! -x "$lab" ]; then
-    (umask 077; cargo install --locked --root "$root" --git https://github.com/nchapman/retroflux.git \
+    (umask 077; cargo install --locked --root "$root" --git https://github.com/nchapman/retroflux-sdk.git \
         --rev "$rev" retroflux-lab)
 fi
 exec "$lab" "$@"
