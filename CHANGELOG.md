@@ -8,5 +8,7 @@
   and `Snapshot` from `retroflux_test_host` in native and export tests.
 - Share frame conversion and transport in `retroflux-frame`. The player owns
   presentation, input devices, audio playback and save policy.
+- Exported cores that describe analog controls now advertise their pads without
+  `Emulator::JOYPAD_PORTS`.
 
 See the [shared history before the split](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/CHANGELOG.md).

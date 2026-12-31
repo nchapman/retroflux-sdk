@@ -452,7 +452,7 @@ with a single-sample fallback when no batch callback is installed.
   selections across loads. Following [RetroArch's port setup](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/command.c#L1220-L1275),
   selection uses full device IDs (257 and 513 for subclasses 0 and 1), but
   polling still uses the base joypad device.
-- For pads with analog axes or gaps, set `Emulator::JOYPAD_PORTS` in physical
+- To name the pads or leave gaps, set `Emulator::JOYPAD_PORTS` in physical
   order, e.g. `&[JoypadPort::Pad("Dreamcast Controller"), JoypadPort::Disconnected]`.
   Give every pad at least one button descriptor. The layout advertises choices;
   it does not rewire the machine. The exporter keeps each nested list alive for

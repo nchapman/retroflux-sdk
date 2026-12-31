@@ -24,10 +24,11 @@
 //! fallback. Absent optional files are skipped; malformed files and missing
 //! required files fail load and report through `GET_LOG_INTERFACE` or stderr.
 //!
-//! At load, cores whose input descriptors exclusively name standard joypad
-//! buttons on consecutive ports starting at zero advertise one RetroPad per
-//! port via `SET_CONTROLLER_INFO`. Explicit `Emulator::JOYPAD_PORTS` overrides
-//! inference for mixed digital/analog pads and disconnected ports. Frontends may ignore this optional command.
+//! At load, cores whose input descriptors name standard joypad buttons, with or
+//! without analog controls, on consecutive ports starting at zero advertise one
+//! RetroPad per port via `SET_CONTROLLER_INFO`. Explicit `Emulator::JOYPAD_PORTS`
+//! overrides inference to name the pads or leave ports disconnected. Frontends
+//! may ignore this optional command.
 //!
 //! # Safety contract for the frontend
 //! Follow the pinned libretro ABI. Make stateful calls serially on one thread
