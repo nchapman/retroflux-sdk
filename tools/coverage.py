@@ -70,13 +70,14 @@ def require_minimum(counts):
         raise SystemExit(f"Routine production line coverage {hits}/{total} is below 90%")
 
 
-def report(name):
+def report(name, *, lcov_only=False):
     dest = ROOT / "target" / "coverage" / name
     dest.mkdir(parents=True, exist_ok=True)
     lcov = dest / "coverage.lcov"
     cov("report", "--lcov", "--output-path", lcov)
-    cov("report", "--html", "--output-dir", dest)
-    print(f"{name} production line coverage: {dest / 'html/index.html'}")
+    if not lcov_only:
+        cov("report", "--html", "--output-dir", dest)
+        print(f"{name} production line coverage: {dest / 'html/index.html'}")
     counts = summarize(lcov.read_text(encoding="utf-8"))
     for package, (hits, total) in counts.items():
         print(f"{package:28} {hits:5}/{total:5} {hits/total:7.1%}")
@@ -84,9 +85,14 @@ def report(name):
 
 
 def main():
-    argparse.ArgumentParser(description=__doc__).parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lcov-only", action="store_true", help="skip the local HTML report")
+    args = parser.parse_args()
     cov("clean", "--workspace", "--locked")
-    test("--workspace", *(f"--exclude={p}" for p in EXPORTS))
+    # Concurrent random programs contend on the same instrumented counters.
+    # Keep the full corpus, but run just this crate's coverage tests serially.
+    test("--workspace", "--exclude=retroflux-recompiler", *(f"--exclude={p}" for p in EXPORTS))
+    test("-p", "retroflux-recompiler", "--", "--test-threads=1")
     test(*(f"--package={p}" for p in EXPORTS), exports=True)
     test("-p", "retroflux-libretro-export", "--features", "oracle", "--test", "export", exports=True)
     # These tests supply GL procedures and frontend callbacks, not a live device.
@@ -95,7 +101,7 @@ def main():
     test("-p", "retroflux-frame", "--all-features")
     test("-p", "retroflux-libretro-export", "--features", "gl,gles",
          "--test", "hardware", "--test", "gles", exports=True)
-    require_minimum(report("routine"))
+    require_minimum(report("routine", lcov_only=args.lcov_only))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,7 @@
 name: Recompiler
 
 on:
-  push:
-  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -31,7 +30,7 @@ jobs:
       - run: cargo test --locked --release -p retroflux-recompiler
       - run: cargo test --locked --release -p retroflux-recompiler --example recompiler_bench
       # Again with the assertions that check what is encoded.
-      - run: cargo test --locked -p retroflux-recompiler
+      - run: cargo test --locked --config profile.test.opt-level=2 --config profile.test.debug=0 -p retroflux-recompiler
 
   arm:
     name: Generated code (32-bit ARM, emulated)
@@ -86,7 +85,8 @@ jobs:
           persist-credentials: false
       - run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends $PACKAGES
+          read -ra packages <<< "$PACKAGES"
+          sudo apt-get install --yes --no-install-recommends "${packages[@]}"
           rustup toolchain install 1.99.0 --profile minimal ${TARGET:+--target "$TARGET"}
       - shell: bash
         run: |
