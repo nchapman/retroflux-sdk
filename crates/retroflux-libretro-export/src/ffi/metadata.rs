@@ -50,22 +50,26 @@ fn descriptors(inputs: &[InputDescriptor]) -> Option<Vec<sys::retro_input_descri
 }
 
 // Input labels are not a general device manifest. Only infer a complete
-// positional table when all validated labels describe ordinary RetroPads.
+// positional table when every port has ordinary RetroPad buttons. Sticks and
+// analog buttons are part of the same pad: frontends poll them separately.
 fn joypad_ports(inputs: &[InputDescriptor]) -> Option<usize> {
     let mut ports = HashSet::new();
+    let mut buttons = HashSet::new();
     for input in inputs {
         let control = input.control;
-        if control.device != Device::Joypad
-            || control.index != 0
-            || control.id >= Button::ALL.len() as u32
-        {
-            return None;
+        match control.device {
+            Device::Joypad if control.index == 0 && control.id < Button::ALL.len() as u32 => {
+                buttons.insert(input.port);
+            }
+            Device::Analog => {}
+            _ => return None,
         }
         ports.insert(input.port);
     }
     // No guessing missing ports, or allocating by a potentially huge port ID.
     let count = ports.len();
-    (count > 0 && ports.iter().all(|&port| (port as usize) < count)).then_some(count)
+    (count > 0 && ports == buttons && ports.iter().all(|&port| (port as usize) < count))
+        .then_some(count)
 }
 
 // RetroArch 4e439082, runloop.c:4219 shallow-copies each port. Keep its nested array and
@@ -567,31 +571,33 @@ mod tests {
     }
 
     #[test]
-    fn only_dense_standard_joypad_declarations_imply_controller_choices() {
+    fn only_dense_pads_with_standard_buttons_imply_controller_choices() {
         let pad = InputDescriptor::button(0, Button::B, "Jump");
+        let stick = InputDescriptor::analog(0, AnalogStick::Left, AnalogAxis::X, "Steer");
+        let second = [
+            InputDescriptor { port: 1, ..stick },
+            InputDescriptor { port: 1, ..pad },
+        ];
         assert_eq!(joypad_ports(&[pad]), Some(1));
+        assert_eq!(joypad_ports(&[stick, pad]), Some(1));
+        assert_eq!(joypad_ports(&[pad, stick, second[0], second[1]]), Some(2));
         assert_eq!(joypad_ports(&[]), None);
-        let custom = |index, id| InputDescriptor {
-            control: Control {
-                device: Device::Joypad,
-                index,
-                id,
-            },
+        assert_eq!(joypad_ports(&[stick]), None);
+        assert_eq!(joypad_ports(&[pad, stick, second[0]]), None);
+        let custom = |device, index, id| InputDescriptor {
+            control: Control { device, index, id },
             ..pad
         };
         for other in [
-            InputDescriptor {
-                port: 0,
-                ..INPUT_DESC
-            },
             InputDescriptor { port: 2, ..pad },
             InputDescriptor {
                 port: u32::MAX,
                 ..pad
             },
-            custom(1, 0),
-            custom(0, 16),
-            custom(0, sys::RETRO_DEVICE_ID_JOYPAD_MASK),
+            custom(Device::Joypad, 1, 0),
+            custom(Device::Joypad, 0, 16),
+            custom(Device::Joypad, 0, sys::RETRO_DEVICE_ID_JOYPAD_MASK),
+            custom(Device::Mouse, 0, 0),
         ] {
             assert_eq!(joypad_ports(&[other]), None);
             assert_eq!(joypad_ports(&[pad, other]), None);

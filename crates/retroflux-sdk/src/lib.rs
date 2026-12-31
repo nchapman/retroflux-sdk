@@ -187,9 +187,9 @@ pub trait Emulator: Sized {
 
     const OPTION_CATEGORIES: &'static [OptionCategory] = &[];
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[];
-    /// Optional physical layout for pads with analog controls or empty ports.
-    /// Each pad needs a button descriptor. Empty means the exporter infers
-    /// RetroPads only for a dense, all-digital descriptor list.
+    /// Optional physical layout, to name pads or leave ports empty. Each pad
+    /// needs a button descriptor. Without one, the exporter infers RetroPads if
+    /// consecutive ports from zero all have buttons and nothing but pad controls.
     const JOYPAD_PORTS: &'static [JoypadPort] = &[];
 
     /// Advertise disc callbacks before loading. Return the loaded drive from
