@@ -39,7 +39,5 @@ for tier in 2.0 3.0 3.1 3.2 mixed; do
         MESA_GL_VERSION_OVERRIDE=2.1 VK_DRIVER_FILES=/dev/null \
             timeout -k 5s 600s cargo test --release --locked -p retroflux-libretro --features gles --lib \
             auto_prefers_available_gles -- --ignored --nocapture
-        timeout -k 5s 600s cargo test --release --locked -p retroflux --test hardware_bench \
-            compiled_pulse_linux_gles -- --ignored --exact --nocapture
     fi
 done

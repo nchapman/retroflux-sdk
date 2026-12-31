@@ -226,7 +226,7 @@ For a tool-assisted speedrun (TAS) converted outside Lab:
   For a port that explicitly uses offline novelty, replace the model and
   endpoint arguments with `--player novelty`.
 - **Explore or extend a single recording:** use [playtest](playtest.md).
-- **Capture a human bug report:** use [manual recording](recordings.md).
+- **Capture a human bug report:** use the [recording guide](recordings.md).
 
 ### Generation fields
 
@@ -259,18 +259,10 @@ Save the inspection with `--json` as above. Watch the replay using the
 port's approved review tooling. If you can't see the replay, stop before
 freezing: input inspection and frame counts don't prove a gameplay event.
 
-For a separate **headless** replay check, build the frontend and use the
-same reference core. This example uses
-**default core options**. For each entry in `reference_options`, add a matching
-`--set-option KEY=VALUE`. For a firmware-enabled plan, populate a separate
-system directory with only the verified files and pass it to `--system-dir`.
-For the no-firmware baseline, keep the directory empty:
-
-```sh
-mise exec -- cargo build --locked -p retroflux
-target/debug/retroflux run --headless --core "$ORACLE" --system-dir "$(mktemp -d)" \
-  --replay-input "$RECORDING" "$GAME"
-```
+For a separate headless replay check, use [Lab diff](diff.md) with the
+same pinned core on both sides. Repeat each reference option on both sides
+and supply the same verified firmware. For the original player procedure,
+see [headless replay](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/suites.md#review-then-freeze).
 
 Keep routes that exercise useful behavior. Add a nonempty `milestones` array
 inside each case with one-based frame numbers. Describe **what you saw**, not
@@ -622,7 +614,7 @@ alone. Profiler overhead affects timings; use a separate run for comparisons.
   Hardware cores still render and synchronize, but the timing worker no
   longer downloads pixels it would discard. Remeasure both sides with
   the same Lab build; don't compare older hardware timings that include
-  [readback](hardware-bench.md#when-frames-cross-to-the-cpu) against these.
+  [readback](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/hardware-bench.md#when-frames-cross-to-the-cpu) against these.
 - Elapsed time covers the entire measured loop, including clock reads,
   iteration and storing samples. Loading, pre-roll, input decoding, option
   checks, hashing, IPC, teardown and statistics are outside this interval.
@@ -663,8 +655,8 @@ actually changes storage. Require at least one exercised case:
 ```
 
 Run this **in addition to** the normal sweep: discovery can skip games with
-no persistent changes. To check actual files across frontend launches, use
-[`mise run saves:check`](autosaves.md#verify-saves-without-a-game-or-display).
+no persistent changes. To check actual files across frontend launches, see
+the [original save checks](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/autosaves.md#verify-saves-without-a-game-or-display).
 
 Read the last line for the **run verdict**. The case counts alone don't tell
 you whether a coverage minimum was met. Skipped probes are listed by reason

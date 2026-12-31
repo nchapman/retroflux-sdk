@@ -1,6 +1,6 @@
 # Shared gameplay and boot regressions
 
-Use a Git checkout of Retroflux, not a release archive. Under `regressions/`,
+Use a Git checkout of Retroflux SDK, not a release archive. Under `regressions/`,
 we keep fresh AI gameplay recordings with reviewed events, neutral boot plans
 for other titles, and compact reference fingerprints. A boot-only set
 has just `boot.json` and `baseline.json`; it makes no gameplay claim.

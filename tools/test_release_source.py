@@ -1,5 +1,6 @@
 """Offline tests for the public corresponding-source recipe."""
 
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -32,35 +33,54 @@ class SourceTests(unittest.TestCase):
         recipe.git(self.src, *identity, "tag", "-a", "v1.2.3", "-m", "release", "--no-sign")
         return recipe.git(self.src, "rev-parse", "HEAD")
 
-    def test_virtual_frontend_workspace_is_archived_without_local_overrides(self):
-        self.write("Cargo.toml", '[workspace]\nmembers=["apps/*"]\nresolver="3"\n'
-                   '[workspace.package]\nversion="1.2.3"\n')
-        for name in ("retroflux", "retroflux-lab", "retroflux-pulse-libretro"):
-            self.write(f"apps/{name}/Cargo.toml", f'[package]\nname="{name}"\nversion.workspace=true\nedition="2024"\n')
-            self.write(f"apps/{name}/src/lib.rs", "")
-        recipe.cargo(self.src, self.out / "cargo", "generate-lockfile", "--offline")
+    def test_core_archive_uses_the_pinned_sdk_and_ignores_local_overrides(self):
         self.write(recipe.HEADER, "exact header\n")
-        self.write("LICENSE", "exact license\n")
-        self.write(".gitignore", ".cargo/\n.env\n")
+        self.write("LICENSE", "SDK license\n")
+        sdk = self.src
+        rev = self.tag().decode().strip()
+        pin = f"git+https://github.com/nchapman/retroflux-sdk.git?rev={rev}#{rev}"
+        self.src = self.out / "core"
+        self.write("Cargo.toml", '[workspace.package]\nversion="1.2.3"\n[package]\nname="retroflux-nes"')
+        self.write("LICENSE", "core license\n")
+        names = ("retroflux-nes", "retroflux-nes-libretro", "retroflux-sdk")
+        self.write("Cargo.lock", ''.join(f'[[package]]\nname="{name}"\nversion="1.2.3"\n' for name in names)
+                   + f'source="{pin}"\n')
+        self.write(".gitignore", ".cargo/\n")
         revision = self.tag()
         self.write(".cargo/config.toml", "invalid local overrides")
-        self.write(".env", "not part of release")
-        archive = recipe.build(self.src, self.out, "retroflux", "1.2.3")
-        self.assertEqual(archive.name, "retroflux-1.2.3-source-vendored.tar.gz")
+
+        # Simulate Cargo's source replacement without fetching a remote repository.
+        def cargo(root, home, command, *args):
+            vendor = root / "vendor"
+            if command == "vendor":
+                (vendor / "retroflux-libretro-sys").mkdir(parents=True)
+                (vendor / "retroflux-libretro-sys/libretro.h").write_bytes((sdk / recipe.HEADER).read_bytes())
+                (vendor / "retroflux-sdk").mkdir()
+                (vendor / "retroflux-sdk/.cargo-checksum.json").write_text('{"files":{}}')
+                return b"# vendored\n"
+            self.assertEqual(command, "metadata")
+            crates = vendor if "--frozen" in args else sdk / "crates"
+            packages = [dict(name=name, version="1.2.3", source=None, manifest_path=str(root / "Cargo.toml"))
+                        for name in names[:2]]
+            packages.append(dict(name="retroflux-sdk", version="1.2.3", source=pin, license="MIT",
+                                 manifest_path=str(crates / "retroflux-sdk/Cargo.toml")))
+            return json.dumps({"packages": packages}).encode()
+
+        with patch.object(recipe, "cargo", side_effect=cargo):
+            archive = recipe.build(self.src, self.out, "retroflux-nes", "1.2.3")
+        self.assertEqual(archive.name, "retroflux-nes-1.2.3-source-vendored.tar.gz")
         with tarfile.open(archive) as tar:
-            self.assertTrue(all(m.isfile() and m.name.startswith("retroflux-1.2.3/") for m in tar))
+            self.assertTrue(all(m.isfile() and m.name.startswith("retroflux-nes-1.2.3/") for m in tar))
             tar.extractall(self.out, filter="data")
-        root = self.out / "retroflux-1.2.3"
+        root = self.out / "retroflux-nes-1.2.3"
         self.assertEqual((root / "REVISION").read_bytes(), revision)
-        self.assertFalse((root / ".env").exists())
         self.assertNotIn("overrides", (root / ".cargo/config.toml").read_text())
-        self.assertEqual((root / "notices/retroflux/LICENSE").read_bytes(), b"exact license\n")
-        self.assertEqual((root / recipe.HEADER).read_bytes(), b"exact header\n")
-        self.assertIn("--frozen --release -p retroflux -p retroflux-lab -p retroflux-pulse-libretro",
-                      (root / "REBUILD.txt").read_text())
-        recipe.cargo(root, self.out / "offline", "metadata", "--format-version=1", "--frozen")
+        self.assertEqual((root / "notices/retroflux/LICENSE").read_bytes(), b"SDK license\n")
+        self.assertIn("notices/retroflux/LICENSE", (root / "notices/DEPENDENCIES.txt").read_text())
+        self.assertEqual((root / "vendor/retroflux-libretro-sys/libretro.h").read_bytes(), b"exact header\n")
+        self.assertIn("--frozen --release --lib -p retroflux-nes-libretro", (root / "REBUILD.txt").read_text())
         with self.assertRaisesRegex(ValueError, "already exists"):
-            recipe.build(self.src, self.out, "retroflux", "1.2.3")
+            recipe.build(self.src, self.out, "retroflux-nes", "1.2.3")
 
     def test_tracked_private_and_dirty_inputs_fail_before_vendoring(self):
         self.write("profile.local.toml", "private")
@@ -92,13 +112,21 @@ class SourceTests(unittest.TestCase):
         lock = ''.join(f'[[package]]\nname="{p}"\nversion="1.2.3"\n'
                        for p in ("retroflux-psx", "retroflux-psx-libretro", "retroflux-sdk"))
         lock += f'source="git+https://github.com/nchapman/retroflux.git?rev={rev}#{rev}"\n'
-        self.write("Cargo.lock", lock)
-        recipe.locked(self.src, "retroflux-psx", "1.2.3")
+        for repo in ("retroflux", "retroflux-sdk"):
+            with self.subTest(repo=repo):
+                self.write("Cargo.lock", lock.replace("retroflux.git", repo + ".git"))
+                recipe.locked(self.src, "retroflux-psx", "1.2.3")
         with self.assertRaisesRegex(ValueError, "product"):
             recipe.locked(self.src, "retroflux-nes", "1.2.3")
         with self.assertRaisesRegex(ValueError, "version"):
             recipe.locked(self.src, "retroflux-psx", "1.2.4")
-        for bad in (lock.replace(f"#{rev}", "#" + "b" * 40), lock.replace("https://github.com", "file:///tmp")):
+        mixed = lock + ('[[package]]\nname="retroflux-core"\nversion="1.2.3"\n'
+                        f'source="git+https://github.com/nchapman/retroflux-sdk.git?rev={rev}#{rev}"\n')
+        self.write("Cargo.lock", mixed)
+        with self.assertRaisesRegex(ValueError, "one SDK pin"):
+            recipe.locked(self.src, "retroflux-psx", "1.2.3")
+        for bad in (lock.replace(f"#{rev}", "#" + "b" * 40), lock.replace("https://github.com", "file:///tmp"),
+                    lock.replace("retroflux.git", "retroflux-nes.git")):
             self.write("Cargo.lock", bad)
             with self.assertRaisesRegex(ValueError, "unpinned"):
                 recipe.locked(self.src, "retroflux-psx", "1.2.3")
@@ -160,11 +188,9 @@ class SourceTests(unittest.TestCase):
         self.write("tools/test_pgo.py", Path(__file__).with_name("test_pgo.py").read_text(encoding="utf-8"))
         recipe.pack(self.src, self.out / "sdk.tar.gz", self.out / "checkout")
 
-    def test_opt_in_requires_a_profile_only_for_cores(self):
+    def test_opt_in_requires_a_profile(self):
         with self.assertRaisesRegex(ValueError, "no play profile"):
             recipe.add_instructions(self.src, "retroflux-psx", use_pgo=True)
-        recipe.add_instructions(self.src, "retroflux", use_pgo=True)
-        self.assertNotIn("pgo", (self.src / "REBUILD.txt").read_text())
 
     def test_a_profiled_core_is_archived_with_its_build_tool(self):
         recipe.add_instructions(self.src, "retroflux-psx")
@@ -180,9 +206,9 @@ class SourceTests(unittest.TestCase):
         self.assertIn("record", help_text)
 
     def test_rebuild_scope(self):
-        self.assertNotIn("--features", recipe.rebuild("retroflux"))
-        for product in recipe.PRODUCTS[1:]:
+        for product in recipe.PRODUCTS:
             text = recipe.rebuild(product)
+            self.assertNotIn("--features", text)
             self.assertIn(f"--lib -p {product}-libretro --target aarch64-linux-android", text)
             self.assertIn("aarch64-linux-android24-clang", text)
             self.assertIn("max-page-size=16384", text)
@@ -191,7 +217,7 @@ class SourceTests(unittest.TestCase):
             self.assertNotIn("cargo build", profiled)
         for version in ("v1.2.3", "1.2.3-rc.1", "1.2.3+dev", "1.2.03"):
             with self.assertRaisesRegex(ValueError, "stable version"):
-                recipe.build(self.src, self.out, "retroflux", version)
+                recipe.build(self.src, self.out, "retroflux-nes", version)
 
 
 if __name__ == "__main__":

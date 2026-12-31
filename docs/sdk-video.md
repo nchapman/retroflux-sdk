@@ -19,7 +19,6 @@ build is software-only. To exercise the device adapters and the export, run:
 
 ```sh
 mise run sdk:graphics
-mise exec -- cargo run --release --locked -p retroflux-window --example custom_player --features sdk-graphics -- --smoke
 ```
 
 Enable `gl`, `gles` or `vulkan` on `retroflux-graphics` in your core and on
@@ -244,13 +243,7 @@ fn create(context: &GlContext) -> Result<Self, GraphicsError> {
 Both paths must honor the target lifetime and orientation. Never rerun
 guest-visible work on redraw or upload again for a duplicate.
 
-`Presenter::new` keeps wgpu's compatible adapter, even on software-only
-machines. To opt into the desktop policy, use `Presenter::with_adapter_policy`
-with `AdapterPolicy::PreferAccelerated`. This controls the window, not the
-core's renderer.
-
-The [desktop UI and headless CLI](cli.md#video-output) decline known software devices
-*before* accepting a request. Exports must honor the external frontend's
+Exports must honor the external frontend's
 choice. RetroArch 1.22.2 can [retry with a null GPU or use default creation](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L631-L690);
 declining device creation isn't a way to renegotiate the video API.
 
@@ -293,7 +286,7 @@ synchronous behavior. A wrong output, declared format or raster is terminal,
 even if the core ignores it.
 
 Native hosts can pass an owned GPU lease to
-[`FramePublisher`](../crates/retroflux-video/src/software/channel.rs) via
+[`FramePublisher`](../crates/retroflux-frame/src/software/channel.rs) via
 [`submit_external`](../crates/retroflux-core/src/video.rs). The publisher
 retains the unfiltered image for pause, previews and capture. Effects and UI
 apply only at display time. The exporter uses the same renderer lifecycle,
@@ -318,28 +311,11 @@ let image = host.video.inner().last_frame().expect("Pulse submitted a frame");
 Device creation is lazy. Without a GPU connection, hardware frames are read
 back as XRGB8888. Inspect
 `backend()` and `readbacks()` so a software fallback cannot masquerade as
-GPU evidence. For playback, wrap the publisher with
-`player.map_video(OffscreenVideo::new)`. On Linux and macOS enable `gpu` on the
-adapter and `retroflux-video`, then call
-`player.video_sink_mut().connect_gpu(presenter.gpu_context(), false)?`
-before stepping. Use `true` in tests to require GPU transfer for hardware
-cores. A declined
-lease can be read back in automatic mode; this is not a switch to software
-rendering. On macOS both native SDK sessions and imported libretro cores can
-render with Vulkan through [MoltenVK](cli.md#video-output). With a connected display,
-the host uses [Metal sharing](hardware-bench.md#when-frames-cross-to-the-cpu)
-for OpenGL and Vulkan when available. The [window example](../crates/retroflux-window/examples/custom_player.rs)
-is a native SDK embedder, not the Retroflux launcher.
-
-For interactive play, package the **export**. Desktop, Android and handheld
-hosts all use [`Game`](../crates/retroflux-frontend/src/playback.rs) to load
-libretro libraries. On Linux the [desktop host](../apps/retroflux/src/launcher/host.rs)
-automatically uses [native Wayland composition](architecture.md#hardware-transfer-and-effects)
-for eligible GL Core and Vulkan sessions. Here “native” describes the display
-path, not the core ABI. Desktop GLES uses readback. The [SDL2 handheld](handheld.md#choose-a-renderer)
-switches to shared GLES textures or the negotiated Vulkan device according
-to the core request. Neither needs a second SDK player. Lab can compare an
-export against a software build without running either display path.
+GPU evidence. The loader's `gpu` feature enables optional frame transport.
+A declined lease can be read back in automatic mode; this is not a switch to
+software rendering. See the [original display integration](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/sdk-video.md#connect-a-host)
+for windowed examples. Lab can compare an export against a software build
+without running either display path.
 
 ## Mapping the export onto real frontends
 
@@ -402,7 +378,7 @@ installation](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858
 [Vulkan image and command registration](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L3358-L3434)
 and [combined submission](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/drivers/vulkan.c#L5153-L5235).
 Combining work under one fence is a frontend choice, not an SDK guarantee.
-Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-playback).
+Use the [pinned Vulkan ABI and independent probes](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/clean-room.md#linux-hardware-playback).
 
 ## Implementation and release gates
 
@@ -417,27 +393,16 @@ Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-
   restore. On the first work visit after invalidation Pulse also verifies
   a four-byte GPU readback before drawing (GL buffer copy or Vulkan fill,
   barrier and fence). This probe is separate from display transport.
-  Linux also checks [GPU delivery and snapshot capture](../crates/retroflux-window/tests/sdk_graphics.rs),
-  discarded Vulkan resizes and [six desktop paths](hardware-bench.md#presentation-gate):
-  native Wayland, offscreen GPU transfer and CPU readback for each API.
-  These are [test harness modes](../apps/retroflux/tests/hardware_bench.rs), not launcher switches.
   Use a trusted build and matching devices. A missing device is not a pass.
 - On Linux Mesa/Wayland, `mise run sdk:graphics:gles` runs the
   [GLES subset](../tools/sdk-gles.sh) of `sdk:graphics`. It builds separate
   Pulse exports (`gles`, `gles30`, `gles31`, `gles32`), checks actual versions
   and compares each to software in Lab. The work probes use RGBA4, a buffer
   copy, a compute dispatch and an image copy respectively. A mixed build
-  checks selection on a newer context. Desktop GLES uses readback, not
-  external GPU transfer. [Handheld tests](handheld.md) cover texture sharing
-  and explicit preview capture.
-- On macOS, `mise run sdk:graphics` covers GL Core. With MoltenVK, also run
-  `mise run sdk:graphics:macos-vulkan`. Both tasks require zero window
-  readbacks. The latter checks Vulkan negotiation and the Vulkan-only
-  export, plus native SDK GPU delivery and capture for both APIs.
-- Keep the independent [GL](../tools/hardware-bench.c) and [Vulkan](../tools/vulkan-bench.c)
-  C fixtures and [presentation gate](hardware-bench.md#presentation-gate).
-  Pulse's full-height column alone cannot detect a vertical flip. Use the
-  asymmetric fixtures for orientation and the window tests for composition.
+  checks selection on a newer context.
+- Test presentation independently in the target frontend. Pulse's full-height
+  column alone cannot detect a vertical flip. See the [original presentation gate](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/hardware-bench.md#presentation-gate)
+  for asymmetric fixtures, capture and window tests.
 - In an earlier Linux Wayland probe (Intel Lunar Lake), the Pulse export ran
   for 30 frames each on GL Core and Vulkan in both frontends. Retroflux reported 30 GPU frames and no
   readbacks per run. RetroArch at the pin above logged 30 hardware refreshes
@@ -448,7 +413,7 @@ Use the [pinned Vulkan ABI and independent probes](clean-room.md#linux-hardware-
 ### External GLES observations
 
 These measurements predate the fixed GL hint exception. For the current
-behavior with switching on and off, see the [Zero comparison](retroarch-differences.md).
+behavior with switching on and off, see the [Zero comparison](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/retroarch-differences.md).
 
 On Linux Wayland (Intel Lunar Lake, Mesa 26.3.3), we built the
 [two RetroArch pins](sdk-gles-plan.md) with `--enable-wayland`,

@@ -83,7 +83,7 @@ project:
 
 ```toml
 [dev-dependencies]
-retroflux-trace = { path = "../retroflux/crates/retroflux-trace" }
+retroflux-trace = { path = "../retroflux-sdk/crates/retroflux-trace" }
 ```
 
 ```rust

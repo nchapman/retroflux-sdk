@@ -31,7 +31,7 @@ a replacement recording.
 
 ## First session
 
-1. From the Retroflux checkout, [install the prerequisites](../README.md#quick-start)
+1. From the Retroflux SDK checkout, [install the prerequisites](../README.md#quick-start)
    and [run the Pulse suite](suites.md#try-the-whole-loop-without-a-rom) on Unix.
    Get two matches, then deliberately change the stride and see the first bad
    pixel at frame 2. That tests the comparison before you depend on it.
@@ -164,7 +164,7 @@ Start with the [native SDK](../CORE_SDK.md) and a thin libretro export of the
 same machine. Use a tiny generated cartridge or equivalent fixture that reads
 a button, writes a recognizable RAM value and emits pixels and stereo samples.
 Check both paths, then unload and start fresh. Test cross-restore between the
-native and exported forms of **your own** core. See the [Pulse parity tests](../apps/retroflux/tests/pulse.rs).
+native and exported forms of **your own** core. See the [Pulse parity tests](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/apps/retroflux/tests/pulse.rs).
 
 Before adding a second device, draw one instruction crossing a presentation
 deadline. Mark the input sample, bus accesses, interrupt decision, video
@@ -225,7 +225,7 @@ before attributing a discrepancy to a reference implementation.
   `--host-owned-saves` to check that invariant and replay the full checkpoint.
   [Find a window with writes](suites.md#target-a-replay-window) and check the
   exercised case count. [Compare memory](suites.md#catch-memory-drift-before-the-next-step)
-  to catch invisible drift. Use [the frontend save workflow](autosaves.md#verify-saves-without-a-game-or-display)
+  to catch invisible drift. Use [the frontend save workflow](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/autosaves.md#verify-saves-without-a-game-or-display)
   for files and [separate RTC bytes from elapsed time](rtc-verification.md).
   Independently test disk persistence across launches, newer battery data
   after restoring an old state, and rejection of corrupt or wrong-game states

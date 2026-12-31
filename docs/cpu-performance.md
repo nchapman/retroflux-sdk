@@ -6,7 +6,7 @@ slowdown can also disappear in an average, so each probe gets its own verdict.
 
 ## Choose a gate
 
-Run from the Retroflux workspace with Python 3.11+, Git, `objdump` and
+Run from the Retroflux SDK workspace with Python 3.11+, Git, `objdump` and
 the project Rust toolchain. The public [workflow](../.github/workflows/cpu.yml)
 runs `mise run cpu:check` on pushes and pull requests. It needs no guests or
 private files. It tests both CPU crates, the [microbenchmark](../crates/retroflux-cpu/examples/cpu_bench.rs)

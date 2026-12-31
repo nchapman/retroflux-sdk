@@ -11,7 +11,7 @@ use super::texture::{Texture, Upload};
 use super::{Context, Frame, Fresh, RGBA, Readback, Shared, Source};
 use crate::loader::native::{Capture, NativeComposition, NativeOverlay, effect};
 
-use retroflux_video::frame_shader::{NEAREST, fractional};
+use retroflux_frame::frame_shader::{NEAREST, fractional};
 
 #[derive(Clone, Default)]
 pub(super) struct Scene {
@@ -32,7 +32,7 @@ struct Effects {
 }
 
 pub(super) struct Output<'a> {
-    pub rotation: retroflux_video::Rotation,
+    pub rotation: retroflux_frame::Rotation,
     pub overlay: &'a Pipeline,
     pub format: vk::Format,
     pub layout: vk::ImageLayout,

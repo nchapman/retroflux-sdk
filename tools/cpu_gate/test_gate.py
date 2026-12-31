@@ -153,6 +153,14 @@ class GateTests(unittest.TestCase):
         self.assertEqual(check_pin(root, guest, revision), pin)
         with self.assertRaisesRegex(ValueError, 'matrix revision'):
             check_pin(root, guest, 'a' * 40)
+        lock = guest / 'Cargo.lock'
+        original = lock.read_text()
+        write(lock, original.replace('retroflux.git', 'retroflux-sdk.git'))
+        self.assertEqual(check_pin(root, guest, commit(guest)), pin)
+        write(lock, original.replace('retroflux.git', 'retroflux-sdk.git', 1))
+        with self.assertRaisesRegex(ValueError, 'shared toolkit/SDK'):
+            check_pin(root, guest, commit(guest))
+        write(lock, original)
         write(guest / 'tools/lab.sh', 'rev=wrong\n')
         with self.assertRaisesRegex(ValueError, 'clean tracked'):
             check_pin(root, guest, revision)

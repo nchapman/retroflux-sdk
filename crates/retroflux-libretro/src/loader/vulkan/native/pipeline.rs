@@ -7,7 +7,7 @@ use ash::{Device, vk};
 use naga::back::spv;
 use naga::proc::{BoundsCheckPolicies, BoundsCheckPolicy};
 use naga::valid::Capabilities;
-use retroflux_video::frame_shader;
+use retroflux_frame::frame_shader;
 
 use super::super::frame::Source;
 use super::{RGBA, SLOT_COUNT};
@@ -410,7 +410,7 @@ impl Pipeline {
         viewport: vk::Rect2D,
         source: &Source,
         constants: [u32; 4],
-        rotation: retroflux_video::Rotation,
+        rotation: retroflux_frame::Rotation,
     ) {
         let set = self.sets[slot];
         let image = [vk::DescriptorImageInfo::default()

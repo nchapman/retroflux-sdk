@@ -1,22 +1,11 @@
 # Retroflux design principles
 
-Retroflux is opinionated by design. Players should be able to start a game
-and trust that it looks, sounds and responds as it should without a tuning
-guide. These principles apply to the frontend and the emulators we build.
-See [compatibility status](compatibility.md) for what we've actually tested.
+The SDK provides reusable emulation capabilities. A port can use the
+[core contract](../CORE_SDK.md) without adopting every toolkit, and a host
+can embed the same machine that Lab checks through a compiled export.
+See [compatibility](compatibility.md) for the paths to verify.
 
 ## Simple for players, composable for developers
-
-**Retroflux is a collection of composable emulation capabilities.** Our
-frontend is one opinionated way to put them together. It should use the same
-public interfaces as any other application, without privileged access to
-component internals.
-
-Developers should be able to use as much or as little of Retroflux as they
-need. For example, a native Android app should be able to use our player
-with its own library, UI and display surface, without adopting our desktop
-window loop. A launcher should be able to use our library without running
-an emulator.
 
 Separate what a component can do from when an application chooses to do it
 and how the UI presents it. For example:
@@ -38,10 +27,8 @@ Start with a concrete use case. Before adding a public API, ask:
 2. If not, what reusable capability is missing?
 3. Which decisions should stay with the application?
 
-The [UI toolkit](ui.md#extending-the-toolkit) is one example. A label or a
-whole row can become clickable with `on_click`. The toolkit reports the
-application's message without knowing whether it opens a folder, starts a
-game or changes a preference. A new screen doesn't require a new widget.
+For example, [snapshot codecs](state-codecs.md) handle byte layout. A core
+chooses which state to encode, and a host decides when to save it.
 
 ### Trace a capability across the platform
 
@@ -62,10 +49,8 @@ image from transporting, testing and displaying it.
 For each system we take on, aim for one Retroflux emulator we can recommend
 without asking players to choose between speed and accuracy builds.
 
-Prefer a different emulator? [Bring a trusted libretro core](../README.md#run-a-core).
-Running compatible third-party cores is a goal in its own right, not just a way
-to test our ports. Those cores define [their own options](cli.md#core-options).
-We support those choices without adopting every one as a Retroflux setting.
+Lab can also compare [trusted third-party cores](diff.md). Pin the reference
+build and its effective options rather than relying on a user's preferences.
 
 ## Make the engineering decisions
 
@@ -86,9 +71,8 @@ Experiment freely in development. Ship one implementation per job. When we find
 a better one, replace the old one rather than turning it into a legacy mode.
 Keep useful reference implementations in tests and diagnostics.
 
-For example, a faster video transport that skips the compositor is an
-experiment, not a player option. [Verify the ordinary playback path](hardware-bench.md#presentation-gate)
-with effects and menus before counting a speedup.
+For example, an optimization that drops audio samples is not a speedup.
+[Verify the same output](bench-compare.md) before comparing timings.
 
 ## Choose the oracle
 

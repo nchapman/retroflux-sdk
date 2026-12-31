@@ -565,12 +565,9 @@ pub(in crate::loader) fn wayland_frame(
             assert_eq!(session.shared.index(), slot);
             assert_eq!(backend.capture_native().unwrap().unwrap(), before);
             target.update(
-                retroflux_video::Scale::Integer,
+                retroflux_frame::Scale::Integer,
                 crate::NativeComposition {
-                    effects: Arc::from([include_str!(
-                        "../../../../../examples/shaders/scanlines.wgsl"
-                    )
-                    .to_owned()]),
+                    effects: Arc::from([include_str!("scanlines.wgsl").to_owned()]),
                     overlay: Some(Arc::new(
                         crate::NativeOverlay::new((1, 2, 4, 4), vec![128; 64]).unwrap(),
                     )),
@@ -582,7 +579,7 @@ pub(in crate::loader) fn wayland_frame(
             assert_eq!(backend.capture_native().unwrap().unwrap(), before);
             let mut bad = target.composition();
             bad.effects = Arc::from(["invalid WGSL".into()]);
-            target.update(retroflux_video::Scale::Integer, bad);
+            target.update(retroflux_frame::Scale::Integer, bad);
             backend.redraw_native().unwrap();
             let activity = target.take_feedback();
             assert_eq!(activity.draws, 1);

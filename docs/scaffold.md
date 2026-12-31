@@ -1,7 +1,7 @@
 # Start an emulator workspace
 
 On Unix, run Lab from the **parent** of the new repository, outside the
-Retroflux checkout. For example, with `retroflux-lab` on `PATH`:
+Retroflux SDK checkout. For example, with `retroflux-lab` on `PATH`:
 
 ```sh
 retroflux-lab new my-port --system "Demo System" --reference upstream
@@ -30,7 +30,9 @@ mise run build:export
 ```
 
 The first build needs the pinned public SDK revision and Cargo dependencies
-online or cached. Keep the generated `Cargo.lock`. `check` tests a synthetic
+online or cached. The [starter manifest](../templates/emulator/Cargo.toml.in)
+still uses the original `nchapman/retroflux` Git source, not an unpublished
+`nchapman/retroflux-sdk` revision. Keep the generated `Cargo.lock`. `check` tests a synthetic
 Pulse-style bar and tone. `build:export` builds the locked workspace in
 release mode, including the libretro candidate under `target/release/`.
 `src/machine.rs` owns the machine, `src/lib.rs` adapts it to the SDK and
@@ -132,7 +134,7 @@ Lab also [exercises the release export](export-conformance.md) and generates
 RetroArch metadata from `libretro/core-info.toml` in both cases. The published-pin
 check runs these commands again using the starter's own Lab launcher.
 
-Before release, run the same checks from the **Retroflux checkout** with the
+Before release, run the same checks from the **Retroflux SDK checkout** with the
 generated manifest unchanged, so Cargo uses the published Git revision.
 This also exercises the generated Lab launcher against an empty project, a
 temporary public plan and a changed plan that no longer matches its pin:

@@ -3,7 +3,9 @@ use retroflux_sdk::{
     AvInfo, Content, CoreError, CoreInfo, Emulator, Execution, FrameContext, Geometry, LoadConfig,
     LoadContent, NativeSession, Pixels, Step, StereoSample,
 };
-use retroflux_test_host::{TestHost, VideoCount, VideoFrame, VideoSink};
+use retroflux_test_host::{
+    AudioRecorder, ScriptedInput, TestHost, VideoCount, VideoFrame, VideoSink,
+};
 
 /// A content-required, single-frame core for exercising session boundaries.
 struct OneShot {
@@ -51,8 +53,28 @@ impl Emulator for OneShot {
 }
 
 #[test]
+fn av_history_records_only_valid_modes_and_opted_in_rumble() {
+    use retroflux_core::RumbleMotor::{Strong, Weak};
+    use retroflux_test_host::AvHistory;
+
+    let mut history = AvHistory::default();
+    assert!(!history.set_rumble(0, Weak, 1));
+    assert!(history.rumble().is_empty());
+
+    let mut history = AvHistory::with_rumble();
+    let first = OneShot { width: 1 }.av_info();
+    let second = OneShot { width: 2 }.av_info();
+    assert!(history.configure(first));
+    assert!(!history.configure(OneShot { width: 0 }.av_info()));
+    assert!(history.configure(second));
+    assert_eq!(history.changes(), &[first, second]);
+    assert!(history.set_rumble(1, Strong, 42));
+    assert!(history.set_rumble(0, Weak, 0));
+    assert_eq!(history.rumble(), &[(1, Strong, 42), (0, Weak, 0)]);
+}
+
+#[test]
 fn borrowed_replay_input_leaves_the_script_queued_and_uses_the_same_sinks() {
-    use retroflux_input::ScriptedInput;
     use retroflux_sdk::{Button, host::InputSource};
     use retroflux_test_host::CountingHost;
 
@@ -94,7 +116,7 @@ fn rejected_configuration_ends_the_session_before_output() {
     let mut host = TestHost::from_session(
         session,
         VideoCount::default(),
-        retroflux_audio::AudioRecorder::default(),
+        AudioRecorder::default(),
         Reject,
     );
     assert!(host.run_frames(1).is_err());
@@ -313,9 +335,9 @@ fn rejected_changes_preserve_the_mode_and_optional_services_follow_sink_support(
     let mut av = RejectChanges(vec![]);
     let mut host = Host {
         av: &mut av,
-        audio: &mut retroflux_audio::AudioRecorder::default(),
+        audio: &mut AudioRecorder::default(),
         video: &mut NoRepeat,
-        input: &mut retroflux_input::ScriptedInput::default(),
+        input: &mut ScriptedInput::default(),
     };
     session.step(&mut host).unwrap();
     assert_eq!(session.av_info(), initial);

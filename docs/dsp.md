@@ -330,15 +330,9 @@ and Genesis paths, see [Audio quality on frozen routes](audio-quality.md).
 
 At SDK `81c14da`, capture little-endian signed i16 pairs and per-step counts at
 `retroflux-core::AudioSink`, before playback. Lab conformance hashes samples;
-the suite bench discard sink alone cannot establish equality. In
-`retroflux-audio/src`, `sound.rs` handles opening silence and rate changes,
-`resample.rs` streams f32 through a variable-ratio sinc converter retaining
-partial chunks, and a ring feeds the device callback. Measure CPAL desktop and
-SDL handheld separately. In the current [Android host](../apps/retroflux-android/src/activity.rs),
-`retroflux_frontend::playback::Game` loads a separate libretro package;
-`device-audio` enables [CPAL output](../crates/retroflux-frontend/src/playback/worker.rs). Device tests
-remain outstanding; no browser audio backend was identified here. Queue fill, correction, underruns,
-latency and device clipping are playback metrics, not guest state.
+the suite bench discard sink alone cannot establish equality. See the
+[original playback study](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/dsp.md#playback-is-a-separate-experiment).
+Latency and device clipping are playback metrics, not guest state.
 [RetroArch 69a4f0ea](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/audio/audio_driver.c#L448-L579)
 also converts to float, optionally adjusts rate from device capacity and invokes
 a resampler. That is frontend policy, not a libretro callback requirement.

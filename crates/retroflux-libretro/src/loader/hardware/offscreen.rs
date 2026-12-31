@@ -181,13 +181,13 @@ impl<B: DrawContext> Device for GlDevice<B> {
     fn shared_gles(
         &mut self,
         (width, height): (u32, u32),
-    ) -> Result<Option<retroflux_video::GlesFrame>, GraphicsError> {
+    ) -> Result<Option<retroflux_frame::GlesFrame>, GraphicsError> {
         let _current = self.hardware.bind()?;
         Ok(self.hardware.gles_frame(width, height)?)
     }
 
     #[cfg(all(target_os = "linux", feature = "gles"))]
-    fn capture_gles(&self, frame: &retroflux_video::GlesFrame) -> Result<Vec<u8>, GraphicsError> {
+    fn capture_gles(&self, frame: &retroflux_frame::GlesFrame) -> Result<Vec<u8>, GraphicsError> {
         Ok(self.hardware.capture_gles(frame)?)
     }
 

@@ -30,7 +30,7 @@ Keep two other checks separate:
 
 ## Gambatte memory layout
 
-With the [pinned macOS ARM64 build](compatibility.md#gambatte-game-boy-and-game-boy-color)
+With the [pinned macOS ARM64 build](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/compatibility.md#gambatte-game-boy-and-game-boy-color)
 and default options, use `--compare system` to compare **all physical WRAM**.
 The standard libretro blocks at load and after 32 steps were:
 
@@ -46,7 +46,7 @@ maps to bank 1 on DMG or the selected bank on CGB. A diff offset is
 not `0x1456`. Don't expose just the two currently mapped banks. Compare
 rendered pixels with `video`; comparing VRAM itself needs another observer.
 
-`mise run compatibility` runs [two generated cartridges](../apps/retroflux/tests/compatibility/ram.rs)
+The original compatibility check ran [two generated cartridges](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/apps/retroflux/tests/compatibility/ram.rs)
 in separate processes. They fill each bank with a distinct byte, leave
 bank 3 selected on CGB, then write through both echo windows. The test
 checks every exported byte, including the two writes, and verifies that
@@ -64,7 +64,7 @@ and screen previews to the approved model. Set `DECISION_URL` to its endpoint.
 Stop if unavailable. Use a fresh [project trial](projects.md#prepare-a-new-trial):
 
 ```sh
-lab=${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}
+lab=${RETROFLUX_LAB:-../retroflux-sdk/target/release/retroflux-lab}
 "$lab" --local retroflux.local.toml suite generate --mode cgb --trial color-pilot \
   --case mario-deluxe --player model --endpoint "$DECISION_URL"
 ```
@@ -76,9 +76,9 @@ report before freezing. Freezing a trial doesn't change acceptance.
 ## Compare a run
 
 In `retroflux-gb`, `mise run check` is ROM-free. Use the frozen gameplay
-suites below for oracle parity. In this repository, `mise run compatibility`
-checks **external binaries**, not the port.
-The [generated MBC3 probe](compatibility.md#phase-8-gambatte-cartridge-probe)
+suites below for oracle parity. The original compatibility suite checked
+**external binaries**, not the port.
+The [generated MBC3 probe](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/compatibility.md#phase-8-gambatte-cartridge-probe)
 provides a repeatable starting point for input, battery and clock checks.
 
 The port owns its [suite groups](port-verification.md#organize-suites-by-purpose),

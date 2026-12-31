@@ -76,7 +76,7 @@ python3 -m zipfile -e retroflux-nes-0.1.0-macos-arm64.zip unpacked
 Use `sha256sum -c` on Linux or compare `Get-FileHash -Algorithm SHA256`
 results on Windows. Keep notices with the package. On desktop, install the
 extracted library in `ROOT/Cores/` and open your own content from
-[`retroflux ui ROOT`](library.md#launch-games). In
+[`retroflux ui ROOT`](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/library.md#launch-games). In
 RetroArch, install the library in the configured cores directory and `.info`
 in the core info directory, then load the core and content. For Android use
 RetroArch's **Install or Restore a Core** with the extracted `_android.so`.

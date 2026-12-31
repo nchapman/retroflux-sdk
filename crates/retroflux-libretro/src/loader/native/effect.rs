@@ -12,7 +12,7 @@ pub(in crate::loader) fn validate(
 /// The extra linear sampler belongs only to our built-in coverage draw.
 /// User-supplied text always goes through the single-texture entry point.
 pub(in crate::loader) fn coverage() -> Result<(naga::Module, ModuleInfo), String> {
-    use retroflux_video::frame_shader;
+    use retroflux_frame::frame_shader;
     validate_resources(
         &frame_shader::source(frame_shader::COVERAGE),
         Capabilities::empty(),

@@ -9,13 +9,11 @@
 ))]
 #![allow(unsafe_code)]
 
-use retroflux_audio::AudioRecorder;
 use retroflux_core::{PixelFormat, VideoFrame};
 use retroflux_libretro::{HardwareApi, OffscreenVideo};
 use retroflux_pulse::{Pulse, REVERSE};
 use retroflux_sdk::{Api, Content, Graphics};
-use retroflux_test_host::TestHost;
-use retroflux_video::FrameRecorder;
+use retroflux_test_host::{AudioRecorder, FrameRecorder, TestHost};
 
 fn colors(frame: VideoFrame<'_>) -> Vec<u32> {
     assert_eq!((frame.width, frame.height), (16, 8));
@@ -46,9 +44,8 @@ fn colors(frame: VideoFrame<'_>) -> Vec<u32> {
 fn compare(api: HardwareApi, expected_api: Api) {
     eprintln!("Pulse parity: {api:?}, expecting {expected_api:?}");
     use retroflux_core::{Host, SaveRam, SaveState, Session, Step};
-    use retroflux_input::ScriptedInput;
     use retroflux_libretro::{Directories, LibretroCore};
-    use retroflux_test_host::LatestAv;
+    use retroflux_test_host::{LatestAv, ScriptedInput};
     use std::env::{
         consts::{DLL_PREFIX, DLL_SUFFIX},
         current_exe,

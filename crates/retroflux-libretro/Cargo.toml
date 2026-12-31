@@ -10,8 +10,8 @@ publish.workspace = true
 test-composition = []
 gl = ["retroflux-graphics/gl"]
 vulkan = ["retroflux-graphics/vulkan"]
-gles = ["retroflux-graphics/gles", "dep:retroflux-video", "retroflux-video/gles"]
-gpu = ["dep:objc2", "dep:objc2-metal", "dep:objc2-core-foundation", "dep:objc2-io-surface", "dep:retroflux-gpu", "dep:wgpu", "dep:naga", "dep:raw-window-handle", "dep:retroflux-video", "retroflux-video/vulkan"]
+gles = ["retroflux-graphics/gles", "dep:retroflux-frame", "retroflux-frame/gles"]
+gpu = ["dep:objc2", "dep:objc2-metal", "dep:objc2-core-foundation", "dep:objc2-io-surface", "dep:retroflux-gpu", "dep:wgpu", "dep:naga", "dep:raw-window-handle", "dep:retroflux-frame", "retroflux-frame/vulkan"]
 
 [dependencies]
 libloading.workspace = true
@@ -21,7 +21,7 @@ retroflux-core.workspace = true
 retroflux-libretro-sys.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-retroflux-video = { workspace = true, optional = true }
+retroflux-frame = { workspace = true, optional = true }
 naga = { version = "31", optional = true, features = ["wgsl-in", "spv-out", "glsl-out"] }
 raw-window-handle = { workspace = true, optional = true }
 khronos-egl.workspace = true

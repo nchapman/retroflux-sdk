@@ -164,7 +164,7 @@ impl LibretroSession {
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     pub fn compose_native(
         &mut self,
-        scale: retroflux_video::Scale,
+        scale: retroflux_frame::Scale,
         composition: super::NativeComposition,
         redraw: bool,
     ) -> Result<(), CoreError> {
@@ -183,7 +183,7 @@ impl LibretroSession {
 
     /// Read a pinned, published GLES texture on the owning context for a save preview.
     #[cfg(all(target_os = "linux", feature = "gles"))]
-    pub fn capture_gles(&self, frame: &retroflux_video::GlesFrame) -> Result<Vec<u8>, CoreError> {
+    pub fn capture_gles(&self, frame: &retroflux_frame::GlesFrame) -> Result<Vec<u8>, CoreError> {
         self.env
             .hardware
             .as_ref()

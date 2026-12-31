@@ -83,7 +83,7 @@ def metadata(path, core_id, version):
 
 
 class SmallAndroidPages(ValueError):
-    """Only local development APKs may still include a legacy core."""
+    """A legacy Android core cannot be packaged for 16 KB page devices."""
 
 
 def load_alignments(data):

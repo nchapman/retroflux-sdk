@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use ash::{Device, Entry, vk};
-use retroflux_video::surface::{Rebuild, Recovery, Redraw, vulkan, vulkan_error};
+use retroflux_frame::surface::{Rebuild, Recovery, Redraw, vulkan, vulkan_error};
 
 use super::super::NativeWindow;
 use super::context::Context;

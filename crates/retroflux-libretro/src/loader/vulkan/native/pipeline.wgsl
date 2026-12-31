@@ -3,7 +3,7 @@ struct Vertex {
     @location(0) uv: vec2f,
 }
 
-// As in retroflux-video/frame.wgsl, row zero is at the top. Naga converts
+// As in retroflux-frame/frame.wgsl, row zero is at the top. Naga converts
 // WGSL clip-space Y to Vulkan's positive-height viewport convention.
 @vertex fn vertex(@builtin(vertex_index) index: u32) -> Vertex {
     let uv = vec2f(select(0., 2., index == 1u), select(0., 2., index == 2u));

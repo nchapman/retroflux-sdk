@@ -58,7 +58,7 @@ fn redraw_in(
     let extent = vk::Extent2D { width, height };
     let image = Texture::new(ctx, extent, Some(overlay.render_pass())).unwrap();
     let output = Output {
-        rotation: retroflux_video::Rotation::new(turns),
+        rotation: retroflux_frame::Rotation::new(turns),
         overlay: &overlay,
         format: RGBA,
         layout,

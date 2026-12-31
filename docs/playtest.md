@@ -147,7 +147,7 @@ Watch the replay and check the actual gameplay event and frame before scaling up
 Use `--candidate-controller PLAYER=ID` for candidates with advertised devices.
 Either side accepts repeated assignments on distinct players, including ID 0
 to disconnect an advertised port. Unspecified ports retain that core's defaults.
-Check IDs with [headless controller inspection](cli.md#controls); manual selections require
+Check IDs with [headless controller inspection](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/cli.md#controls); manual selections require
 an exact advertised ID. Don't combine with `--single-pad`. Repeat both sides'
 assignments when extending a prefix. Add `--rumble` to verify motor levels and
 `--compare video,audio,av,rumble` to [compare them offline](diff.md).

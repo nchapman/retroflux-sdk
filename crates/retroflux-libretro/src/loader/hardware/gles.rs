@@ -8,12 +8,12 @@ use glow::HasContext;
 use khronos_egl as egl;
 use libloading::Library;
 use retroflux_core::graphics::{GlesRequirements, GlesVersion};
+use retroflux_frame::{GlesFrame, GlesReady};
 use retroflux_graphics::gles::GlesContext;
 use retroflux_libretro_sys::{
     RETRO_HW_CONTEXT_OPENGLES_VERSION, RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_OPENGLES3,
     retro_hw_render_callback, retro_proc_address_t,
 };
-use retroflux_video::{GlesFrame, GlesReady};
 
 use super::{EGL, Egl, Gl, Hardware, HardwareApi, Target};
 

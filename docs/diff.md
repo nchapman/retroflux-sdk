@@ -15,7 +15,7 @@ the source directory are copied. To enforce an expected digest on replay,
 ## Establish port parity
 
 For a [new port](design.md#match-the-oracle-first), the reference is the
-upstream **emulator**. The [RetroArch oracle](compatibility.md#phase-3-retroarch-oracle)
+upstream **emulator**. The [RetroArch oracle](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/compatibility.md#phase-3-retroarch-oracle)
 tests a different question: how two frontends host the same core.
 
 1. Pin the upstream revision, build and chosen configuration. Record the
@@ -217,6 +217,6 @@ or restore, and consume the bytes before the next core call.
 
 Run `mise exec -- cargo test --locked -p retroflux-lab --test diff` for
 [controlled mismatches and failure handling](../apps/retroflux-lab/tests/diff.rs).
-The [Gambatte compatibility probe](compatibility.md#phase-8-gambatte-cartridge-probe)
+The [Gambatte compatibility probe](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/compatibility.md#phase-8-gambatte-cartridge-probe)
 compared two pinned instances on the generated MBC3 cartridge, excluding RTC
 and cartridge save bytes derived from the clock.

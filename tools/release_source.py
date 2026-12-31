@@ -18,12 +18,11 @@ import release_notices
 from package_core import ANDROID_RUSTFLAGS
 
 
-# Releasing a standalone core does not authorize it as a frontend dependency.
-GIT_PRODUCTS = ("retroflux", "retroflux-nes", "retroflux-snes", "retroflux-gb", "retroflux-gba",
-                "retroflux-psx", "retroflux-genesis", "retroflux-p8", "retroflux-pico")
-PRODUCTS = (*GIT_PRODUCTS, "retroflux-dc", "retroflux-ng")
+PRODUCTS = ("retroflux-nes", "retroflux-snes", "retroflux-gb", "retroflux-gba", "retroflux-psx",
+            "retroflux-genesis", "retroflux-p8", "retroflux-pico", "retroflux-dc", "retroflux-ng")
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
-GIT = re.compile(r"git\+https://github\.com/nchapman/(retroflux(?:-[a-z][a-z0-9]*)?)\.git\?rev=([a-f0-9]{40})#\2")
+# Existing core tags pin the pre-split repository. Never mix the two in one build.
+SDK_PIN = re.compile(r"git\+https://github\.com/nchapman/retroflux(?:-sdk)?\.git\?rev=([a-f0-9]{40})#\1")
 PRIVATE_SUFFIXES = {".sav", ".srm", ".rtc", ".prev", ".auto", ".rfr", ".rfm", ".rft", ".gb", ".gbc", ".gba", ".nes", ".sfc",
                     ".smc", ".chd", ".cue", ".iso", ".bin", ".rom", ".zip", ".7z", ".zst", ".pem", ".key"}
 PGO_BUILD = "python3 pgo/pgo.py build"
@@ -80,24 +79,19 @@ def cargo(root, home, *args):
 def locked(root, product, version):
     manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     if (manifest["workspace"]["package"]["version"] != version
-            or manifest.get("package", {}).get("name", "retroflux") != product):
+            or manifest.get("package", {}).get("name") != product):
         raise ValueError("unexpected workspace product or version")
     packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
     ids = {(p["name"], p["version"], p.get("source")) for p in packages}
-    required = ((product, "retroflux-lab", "retroflux-pulse-libretro") if product == "retroflux"
-                else (product, product + "-libretro"))
+    required = (product, product + "-libretro")
     if any((name, version, None) not in ids for name in required):
         raise ValueError("product or version does not match lockfile")
     for name, _, source in ids:
-        if source and source != REGISTRY:
-            pin = GIT.fullmatch(source)
-            expected = name if product == "retroflux" else "retroflux"
-            if not pin or pin[1] != expected or expected not in GIT_PRODUCTS:
-                raise ValueError(f"unexpected or unpinned dependency: {name}")
-    if product != "retroflux":
-        pins = {source for _, _, source in ids if source and source != REGISTRY}
-        if len(pins) != 1 or not any(name == "retroflux-sdk" and source in pins for name, _, source in ids):
-            raise ValueError("expected one SDK pin")
+        if source and source != REGISTRY and not SDK_PIN.fullmatch(source):
+            raise ValueError(f"unexpected or unpinned dependency: {name}")
+    pins = {source for _, _, source in ids if source and source != REGISTRY}
+    if len(pins) != 1 or not any(name == "retroflux-sdk" and source in pins for name, _, source in ids):
+        raise ValueError("expected one SDK pin")
     return ids
 
 
@@ -134,7 +128,7 @@ def notices(root, packages):
         verify_crate(path)
         if any(p.name.upper().startswith(("LICENSE", "UNLICENSE", "COPYING")) for p in path.iterdir()):
             notice = f"vendor/{path.name}"
-        elif package["source"].startswith("git+https://github.com/nchapman/retroflux.git?"):
+        elif SDK_PIN.fullmatch(package["source"]):
             notice = "notices/retroflux/LICENSE"
         elif (name == "stats_alloc" and package["source"] == REGISTRY
               and package["version"] == "0.1.10" and license_id == "MIT"):
@@ -163,25 +157,22 @@ def notices(root, packages):
     (dest / "DEPENDENCIES.txt").write_text("\n".join(sorted(index)) + "\n", encoding="utf-8")
 
 
-def vendor(source, root, product, version, revision):
+def vendor(root, product, version):
     ids = locked(root, product, version)
     if any((parent / ".cargo" / file).exists() for parent in root.parents for file in ("config", "config.toml")):
         raise ValueError("unexpected ancestor Cargo config")
     home = root.parent / "cargo"
     metadata = ("metadata", "--format-version=1", "--all-features")
-    if product == "retroflux":
-        repo, header = source, root / HEADER
-    else:
-        # Cargo packages individual SDK crates, omitting the workspace license.
-        # Locate its exact Git checkout before activating source replacement.
-        packages = json.loads(cargo(root, home, *metadata, "--locked"))["packages"]
-        sdk = next(p for p in packages if p["name"] == "retroflux-sdk")
-        pin = GIT.fullmatch(sdk["source"] or "")
-        if not pin or pin[1] != "retroflux":
-            raise ValueError("expected a pinned Git SDK")
-        revision = pin[2]
-        repo = Path(sdk["manifest_path"]).parents[2]
-        header = root / "vendor/retroflux-libretro-sys/libretro.h"
+    # Cargo packages individual SDK crates, omitting the workspace license.
+    # Locate its exact Git checkout before activating source replacement.
+    packages = json.loads(cargo(root, home, *metadata, "--locked"))["packages"]
+    sdk = next(p for p in packages if p["name"] == "retroflux-sdk")
+    pin = SDK_PIN.fullmatch(sdk["source"] or "")
+    if not pin or (sdk["name"], sdk["version"], sdk["source"]) not in ids:
+        raise ValueError("expected a pinned Git SDK")
+    revision = pin[1]
+    repo = Path(sdk["manifest_path"]).parents[2]
+    header = root / "vendor/retroflux-libretro-sys/libretro.h"
     config = cargo(root, home, "vendor", "--locked", "vendor")
     (root / ".cargo").mkdir()
     (root / ".cargo/config.toml").write_bytes(config)
@@ -202,10 +193,6 @@ Use a clean Cargo environment. No network or Git checkout is needed.
 The public commit is in REVISION; see notices/DEPENDENCIES.txt and vendor/ for terms.
 
 """
-    if product == "retroflux":
-        return intro + """Desktop (Linux also requires pkg-config, ALSA and libudev development files):
-cargo build --frozen --release -p retroflux -p retroflux-lab -p retroflux-pulse-libretro
-"""
     build = f"cargo build --frozen --release --lib -p {product}-libretro"
     if profiled:
         # The recipe's build tool goes with the source that needs it.
@@ -222,7 +209,7 @@ profile use the ordinary release build.
 
 Linux ARM 32-bit ARMv7 hard-float (Rust armv7-unknown-linux-gnueabihf, Clang, LLD, llvm-ar):
 Set MIYOO_SDK to the absolute path of the extracted LessUI Miyoo Mini SDK
-(see tools/miyoo-build.sh sdk in the Retroflux packaging revision).
+(run sh .github/miyoo-sdk.sh in the Retroflux SDK packaging revision).
 sysroot="$MIYOO_SDK/arm-linux-gnueabihf/libc"
 export CC_armv7_unknown_linux_gnueabihf=clang AR_armv7_unknown_linux_gnueabihf=llvm-ar
 export CFLAGS_armv7_unknown_linux_gnueabihf="--sysroot=$sysroot -mcpu=cortex-a7"
@@ -240,8 +227,8 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="{ANDROID_RUSTFLAGS}"
 """
 
 
-def pgo_enabled(root, product, use_pgo):
-    if not use_pgo or product == "retroflux":
+def pgo_enabled(root, use_pgo):
+    if not use_pgo:
         return False
     if not pgo.profiled(root):
         raise ValueError("--pgo requested but no play profile found in libretro/")
@@ -249,7 +236,7 @@ def pgo_enabled(root, product, use_pgo):
 
 
 def add_instructions(root, product, use_pgo=False):
-    profiled = pgo_enabled(root, product, use_pgo)
+    profiled = pgo_enabled(root, use_pgo)
     if profiled:
         (root / "pgo").mkdir()
         for tool in ("pgo.py", "rust_symbols.py"):
@@ -298,12 +285,12 @@ def build(source, output, product, version, use_pgo=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve() / name
         root.mkdir()
-        revision = export(source, root, version, product)
+        export(source, root, version, product)
         required = release_notices.required(root, product)
         if not all((root / file).read_bytes().strip() for file in required):
             raise ValueError("missing product notice")
         add_instructions(root, product, use_pgo)
-        vendor(source, root, product, version, revision)
+        vendor(root, product, version)
         release_notices.collect(root, product)
         with tempfile.TemporaryDirectory(dir=output) as staging:
             candidate = Path(staging) / archive.name

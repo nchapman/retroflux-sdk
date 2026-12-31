@@ -22,22 +22,26 @@
 //! }
 //! ```
 
+mod audio;
 pub mod bench;
 mod capture;
 pub mod conformance;
+mod input;
 pub mod profile;
+mod runtime;
 pub mod seek;
+mod video;
 pub mod workload;
 
+pub use audio::AudioRecorder;
 pub use capture::{AudioCount, LatestAv, VideoCount};
+pub use input::{ScriptedInput, Snapshot};
 pub use retroflux_core::{AudioSink, PixelFormat, StereoSample, VideoFrame, VideoSink};
+pub use runtime::{AvHistory, run_steps};
+pub use video::FrameRecorder;
 
-pub use retroflux_audio::AudioRecorder;
 use retroflux_core::{AvSink, Host, InputSource, Rtc, SaveRam, SaveState};
-use retroflux_input::ScriptedInput;
-use retroflux_runtime::{AvHistory, run_steps};
 use retroflux_sdk::{CoreError, Emulator, Load, NativeSession, Step};
-pub use retroflux_video::FrameRecorder;
 
 /// One machine, its scripted input and the sinks used across frame budgets.
 pub struct TestHost<E, V = FrameRecorder, A = AudioRecorder, M = AvHistory> {

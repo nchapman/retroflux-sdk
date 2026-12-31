@@ -32,7 +32,7 @@ optional extensions, adequate limits or a particular display transport.
 ## What RetroArch does
 
 These are **source findings**, not device results or additional ABI rules.
-Compare the project's [1.22.2 reference](clean-room.md#linux-hardware-playback)
+Compare the project's [1.22.2 reference](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/clean-room.md#linux-hardware-playback)
 (`69a4f0e`) with development snapshot `68f4326`. Links pin both revisions.
 
 - **Preference is not discovery.** Both [1.22.2][stable-pref] and the
@@ -187,35 +187,8 @@ both GL families in one build. Keep EGL out of the SDK and exporter.
 
 ### Handheld playback and capture
 
-- Pass the [window's sharing capability](../apps/retroflux-handheld/src/host.rs)
-  to the [shared libretro worker](../crates/retroflux-frontend/src/playback/worker/libretro.rs)
-  for packaged cores and explicitly trusted libraries alike. Pulse uses its
-  [separate export](../cores/pulse-libretro/Cargo.toml), not a statically linked
-  SDK session. Keep SDL on the display thread and EGL operations in the
-  platform and loader adapters.
-  Require a working shared-texture transport before selecting hardware;
-  prove the worker can write a texture the display can actually sample.
-- Publish a leased `retroflux_video::GlesFrame` after the core submits its
-  hardware frame. Preserve the [handheld protocol](handheld.md#trusted-libretro-core):
-  copy into a free slot, complete producer writes before sampling and
-  consumer reads before reuse. Keep both ES 2 completion waits. Never
-  recycle a retained frame. Redraw the unfiltered image with effects and UI
-  for pause without stepping the guest or reading back for display.
-- Use [`snapshot_gles`](../crates/retroflux-video/src/software/channel.rs)
-  for explicit capture on the worker, even while paused. Pin the last
-  published lease and geometry, attach its
-  texture to a private framebuffer in the current sharing context, read
-  the active image and release after completion. Pass top-down RGBA to
-  [preview encoding](../crates/retroflux-frontend/src/preview.rs). Neither
-  sample an unfinished draw nor capture the overlay. Count these reads
-  separately from display transfers.
-
-On all paths, retire leases and stop workers before destroying their share
-group. Destroy renderer resources on the owner thread with the original
-context current. On reset without destroy, abandon invalid names and
-invalidate history; don't call GL from `Drop`. Preserve [export reentry and
-AV restart handling](sdk-video.md#mapping-the-export-onto-real-frontends).
-Guest reset/restore invalidates derived state, not a healthy context.
+See the [original handheld integration notes](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/sdk-gles-plan.md#handheld-playback-and-capture).
+These are host-specific transport decisions, not requirements for a core renderer.
 
 ## Delivery and evidence
 
@@ -247,30 +220,12 @@ and record platform-specific evidence separately.
    Record requested and actual versions;
    require a real ES 2 baseline and positive evidence for each claimed tier.
    A skipped device, higher-version-only run or pixel fallback isn't proof.
-3. **Handheld integration.** Use `mise run handheld:test` for the
-   [Pulse export and an independent asymmetric core](../apps/retroflux-handheld/src/parity/hardware.rs). Check orientation,
-   odd extents, depth/stencil, repeated frames, pause overlay, retained-slot
-   pressure, teardown and relaunch. Assert GPU delivery and zero display
-   readbacks. Verify a paused preview against unfiltered pixels while a
-   high-contrast overlay is active. Keep ES 2 hardware working; enable
-   ES 3 sharing only where verified. Separate Mesa tests from physical
-   handheld evidence.
-4. **Desktop and external compatibility.** Exercise automatic selection,
-   window resize, multipass effects, menus, paused redraw, unfiltered
-   screenshots and previews. Start desktop GLES with measured readback,
-   not handheld texture names passed to wgpu. Don't claim GPU transfer
-   until a compatible transport meets the [presentation gate](hardware-bench.md#presentation-gate).
-   Measure copies, captures and waits separately from rendering. Run the export
-   against trusted GLES builds of both RetroArch pins and record build flags,
-   driver, preference result, actual context and observed frames or refusal.
-   Don't infer pixel parity from refresh counts. Keep GL Core and Vulkan
-   gates passing, including `mise run sdk:graphics:macos-vulkan` on macOS.
+3. **External compatibility.** Run the export against trusted GLES builds
+   of both RetroArch pins and record build flags, driver, preference result,
+   actual context and observed frames or refusal. Don't infer pixel parity
+   from refresh counts. See the [original device matrix](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/sdk-gles-plan.md#delivery-and-evidence)
+   for separate presentation and handheld checks.
 
-**Android follow-up:** reuse the SDK contract, not Linux library names or
-SDL ownership. Verify context loss across surface recreation, pause/resume,
-thread ownership and delivery to the Android presenter on a device before
-claiming support. macOS GLES translation and individual emulator renderer
-ports are out of scope.
 
 [stable-driver]: https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L727-L753
 [driver]: https://github.com/libretro/RetroArch/blob/68f43263f4b38ce9a4bd18d17a43fd6507cfbed4/runloop.c#L1590-L1610

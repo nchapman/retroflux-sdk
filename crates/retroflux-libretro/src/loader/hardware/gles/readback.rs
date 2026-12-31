@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use glow::HasContext;
-use retroflux_video::GlesFrame;
+use retroflux_frame::GlesFrame;
 
 use super::super::{PACK_INVERT_MESA, PACK_ROW_BYTES_APPLE, flip_rows};
 use super::{Hardware, Target};

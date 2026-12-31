@@ -2,7 +2,7 @@ use retroflux_sdk::{
     AvInfo, Content, CoreError, CoreInfo, CoreOption, Emulator, FirmwareRequirement, FrameContext,
     Geometry, Load, LoadConfig, LoadContent, Step,
 };
-use retroflux_test_host::{TestHost, VideoCount};
+use retroflux_test_host::{AudioRecorder, TestHost, VideoCount};
 
 struct Tone(i16);
 
@@ -64,7 +64,7 @@ fn configured_load_borrows_firmware_separately_for_each_machine() -> Result<(), 
     let mut second = TestHost::<Tone>::load_streaming(
         load.firmware(&[("tone.bin", &[2, 1])]),
         VideoCount::default(),
-        retroflux_audio::AudioRecorder::default(),
+        AudioRecorder::default(),
     )?;
     first.run_frames(1)?;
     second.run_frames(1)?;

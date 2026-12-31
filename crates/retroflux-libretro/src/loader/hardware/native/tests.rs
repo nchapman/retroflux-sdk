@@ -97,7 +97,7 @@ fn native_blit_scales_flips_and_restores_core_state() {
                             gl,
                             SIZE,
                             Some(VIEWPORT),
-                            retroflux_video::Rotation::new(turns),
+                            retroflux_frame::Rotation::new(turns),
                             &NativeComposition::default(),
                         )?;
                         gl.finish(); // Test reads the pbuffer from the other context.
@@ -411,7 +411,7 @@ fn native_fractional_coverage_follows_the_retained_picture_through_rotation() {
                     gl,
                     size,
                     Some((80, 80, 480, 320)),
-                    retroflux_video::Rotation::new(1),
+                    retroflux_frame::Rotation::new(1),
                     &stock,
                 )?;
                 for x in 83..86 {

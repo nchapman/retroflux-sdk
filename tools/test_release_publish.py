@@ -96,15 +96,15 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse((self.folder / 'SHA256SUMS').exists())
         verify(*self.args)
 
-    def test_core_requires_arm_linux_but_frontend_is_desktop_only(self):
+    def test_core_requires_arm_linux(self):
         next(self.folder.glob('*linux-armv7.zip')).unlink()
         with self.assertRaisesRegex(ValueError, 'missing artifacts'):
             verify(*self.args)
-        next(self.folder.glob('*android*.zip')).unlink()
-        for path in self.folder.iterdir():
-            path.rename(path.with_name(path.name.replace('retroflux-nes-', 'retroflux-')))
-        _, hashes = verify(self.folder, 'retroflux', 'v0.2.0', self.sha)
-        self.assertEqual(len(hashes), 5)
+
+    def test_only_core_release_identities_are_accepted(self):
+        for product in ('retroflux', 'retroflux-sdk'):
+            with self.subTest(product=product), self.assertRaisesRegex(ValueError, 'invalid release identity'):
+                verify(self.folder, product, 'v0.2.0', self.sha)
 
     def test_core_requires_android_and_rejects_unexpected_files(self):
         next(self.folder.glob('*android*.zip')).rename(self.folder / 'unrelated.zip')

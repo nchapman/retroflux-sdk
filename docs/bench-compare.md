@@ -1,7 +1,7 @@
 # Compare native frame times across revisions
 
 Run the port’s `bench:compare` task from the **root of a trusted emulator
-Git checkout**, not the Retroflux workspace. Check `mise tasks` and
+Git checkout**, not the Retroflux SDK workspace. Check `mise tasks` and
 `mise.toml` first: the task selects the pinned Lab and supplies the port’s
 harness files and flags. It builds and runs native code from **both**
 revisions. Use an idle Unix machine, Python 3.9+, Git, tar and the port’s

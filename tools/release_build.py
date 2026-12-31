@@ -13,14 +13,13 @@ import tempfile
 import tomllib
 import zipfile
 
-import build_binaries as desktop
+import build_binaries as binaries
 import pgo
 import release_notices
 import release_source
 from package_core import NUMBER, SAVESTATE_FEATURES, regular
 
 
-FRONTEND = "retroflux"
 DC = "retroflux-dc"
 NG = "retroflux-ng"
 GENESIS = "retroflux-genesis"
@@ -97,7 +96,7 @@ def smoke(core, rom):
 
 def inspect_core(path, product, rom):
     core = c.CDLL(path)
-    for name in desktop.EXPORTS:
+    for name in binaries.EXPORTS:
         getattr(core, "retro_" + name)
     for name in ("init", "deinit", "get_system_info", "run", "unload_game"):
         getattr(core, "retro_" + name).restype = None
@@ -106,20 +105,20 @@ def inspect_core(path, product, rom):
     info = SystemInfo()
     core.retro_get_system_info(c.byref(info))
     result = [info.name.decode(), info.version.decode(), info.extensions.decode(), info.fullpath]
-    if product not in (PSX, FRONTEND):  # PSX requires private firmware; Pulse uses Lab.
+    if product != PSX:  # PSX requires private firmware.
         smoke(core, rom)
     return result
 
 
 def probe(core, product, src, work, env):
     rom = ""
-    if product not in (FRONTEND, GENESIS, PSX, DC, NG):
+    if product not in (GENESIS, PSX, DC, NG):
         port = product.removeprefix("retroflux-")
-        rom = work / ("conformance.p8.png" if product in (P8, PICO) else desktop.probe_name(port))
+        rom = work / ("conformance.p8.png" if product in (P8, PICO) else binaries.probe_name(port))
         if port == "gba":
-            desktop.run(sys.executable, "tools/mkrom.py", "tests/probes/conformance.s", rom, cwd=src)
+            binaries.run(sys.executable, "tools/mkrom.py", "tests/probes/conformance.s", rom, cwd=src)
         else:
-            desktop.run("cargo", "run", "--frozen", "--release", "--example", "conformance",
+            binaries.run("cargo", "run", "--frozen", "--release", "--example", "conformance",
                         "--", rom, cwd=src, env=env)
     code = "import json, sys, release_build as r; print(json.dumps(r.inspect_core(*sys.argv[1:])))"
     return json.loads(subprocess.check_output(
@@ -230,50 +229,34 @@ def notices(src, product):
         if dest.as_posix() in files:
             raise ValueError(f"duplicate notice: {dest}")
         files[dest.as_posix()] = path
-    header = "crates" if product == FRONTEND else "vendor"
-    regular(src / header / "retroflux-libretro-sys/libretro.h")
+    regular(src / "vendor/retroflux-libretro-sys/libretro.h")
     return files
-
-
-def launcher_instructions(target):
-    command = r".\retroflux.exe" if target.startswith("windows") else "./retroflux"
-    return ("To play, replace ROOT with the path to your trusted library containing ROMs/ and BIOS/:\n\n"
-            f"    {command} ui ROOT\n\n")
 
 
 def install(product, version, target, core):
     text = f"# {product} {version} ({target})\n\nExtract into a new directory. "
-    if product == FRONTEND:
-        prefix, exe = (".\\", ".exe") if target.startswith("windows") else ("./", "")
-        core = "Cores/" + core
-        text += "Keep Retroflux, Lab and Pulse together. " + launcher_instructions(target)
-        text += ("Test Pulse without a game or display:\n\n"
-                 f"    {prefix}retroflux{exe} run --core {prefix}{core} --headless --frames 60\n\n"
-                 f"Run {prefix}retroflux-lab{exe} --help for Lab. "
-                 "Load only trusted libretro cores. Emulator cores are separate downloads.\n")
-    else:
-        text += (f"Load {core} with a matching libretro frontend. "
-                 "For RetroArch, install the library in Cores and the .info file in Core Info. "
-                 "Supply your own game files.\n")
-        if target == "linux-armv7":
-            text += ("Linux ARM 32-bit: use an ARMv7 hard-float libretro host (Miyoo Mini / Cortex-A7). "
-                     "Not x86 or Android. Static checks only.\n")
-        if target == "android-arm64":
-            text += "Use an arm64-v8a host (API 24+). Static checks only; not an APK.\n"
-        if product == PSX:
-            text += "Provide your own US PlayStation BIOS scph5501.bin (512 KiB) in the system directory. See COPYING.\n"
-        if product == DC:
-            text += ("Use a Dreamcast CHD and a compatible graphics driver. No BIOS is needed. "
-                     "Port of Flycast by flyinghead and contributors, derived from Reicast. "
-                     "GPL-2.0-only, without warranty. See LICENSE and notices/ for attribution.\n")
-        if product == NG:
-            text += ("Leave the non-merged game ZIP intact. Provide your own neogeo.zip BIOS next to "
-                     "the game or in the system directory. The built-in self-test needs neither.\n"
-                     + release_notices.NG_TERMS + "\n")
-        if product == GENESIS:
-            text += ("Non-commercial only. No sale or commercial use. Redistribute with complete "
-                     "corresponding source including components, subject to the system exception. "
-                     "Retain the notices and see LICENSE-Genesis-Plus-GX.txt for full conditions.\n")
+    text += (f"Load {core} with a matching libretro frontend. "
+             "For RetroArch, install the library in Cores and the .info file in Core Info. "
+             "Supply your own game files.\n")
+    if target == "linux-armv7":
+        text += ("Linux ARM 32-bit: use an ARMv7 hard-float libretro host (Miyoo Mini / Cortex-A7). "
+                 "Not x86 or Android. Static checks only.\n")
+    if target == "android-arm64":
+        text += "Use an arm64-v8a host (API 24+). Static checks only; not an APK.\n"
+    if product == PSX:
+        text += "Provide your own US PlayStation BIOS scph5501.bin (512 KiB) in the system directory. See COPYING.\n"
+    if product == DC:
+        text += ("Use a Dreamcast CHD and a compatible graphics driver. No BIOS is needed. "
+                 "Port of Flycast by flyinghead and contributors, derived from Reicast. "
+                 "GPL-2.0-only, without warranty. See LICENSE and notices/ for attribution.\n")
+    if product == NG:
+        text += ("Leave the non-merged game ZIP intact. Provide your own neogeo.zip BIOS next to "
+                 "the game or in the system directory. The built-in self-test needs neither.\n"
+                 + release_notices.NG_TERMS + "\n")
+    if product == GENESIS:
+        text += ("Non-commercial only. No sale or commercial use. Redistribute with complete "
+                 "corresponding source including components, subject to the system exception. "
+                 "Retain the notices and see LICENSE-Genesis-Plus-GX.txt for full conditions.\n")
     return (text + "\nSee REVISION for the source commit and notices/ for dependency terms. "
             f"Use the accompanying {product}-{version}-source-vendored.tar.gz from the same release "
             "and follow its REBUILD.txt to rebuild with Rust 1.99.0.\n").encode()
@@ -285,8 +268,7 @@ def write_zip(path, files, rollback):
         for name, source in sorted(files.items()):
             entry = zipfile.ZipInfo(name)
             entry.create_system = 3
-            mode = 0o755 if name in ("retroflux", "retroflux-lab") else 0o644
-            entry.external_attr = (stat.S_IFREG | mode) << 16
+            entry.external_attr = (stat.S_IFREG | 0o644) << 16
             archive.writestr(entry, source if isinstance(source, bytes) else source.read_bytes(),
                              compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(path) as archive:
@@ -307,7 +289,7 @@ def validate_source(src, output, product, version):
         raise ValueError("expected vendored source and full REVISION")
     manifest = tomllib.loads((src / "Cargo.toml").read_text(encoding="utf-8"))
     if (manifest["workspace"]["package"]["version"] != version
-            or manifest.get("package", {}).get("name", FRONTEND) != product):
+            or manifest.get("package", {}).get("name") != product):
         raise ValueError("wrong source product or version")
 
 
@@ -329,28 +311,27 @@ def armv7_env(env, sdk):
 def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pgo=False):
     validate_source(src, output, product, version)
     src = src.resolve()
-    use_pgo = release_source.pgo_enabled(src, product, use_pgo)
-    if product != FRONTEND:
-        instructions = (src / "REBUILD.txt").read_text(encoding="utf-8")
-        if use_pgo != (release_source.PGO_BUILD in instructions):
-            raise ValueError("--pgo setting must match the source archive's REBUILD.txt")
+    use_pgo = release_source.pgo_enabled(src, use_pgo)
+    instructions = (src / "REBUILD.txt").read_text(encoding="utf-8")
+    if use_pgo != (release_source.PGO_BUILD in instructions):
+        raise ValueError("--pgo setting must match the source archive's REBUILD.txt")
     rust = subprocess.check_output(["rustc", "-vV"], cwd=src, text=True, timeout=30).splitlines()
     host = next((line[6:] for line in rust if line.startswith("host: ")), None)
-    if host not in desktop.HOSTS or "release: 1.99.0" not in rust:
+    if host not in binaries.HOSTS or "release: 1.99.0" not in rust:
         raise ValueError("expected Rust 1.99.0 on a supported desktop host")
-    targets = {host: desktop.HOSTS[host]}
+    targets = {host: binaries.HOSTS[host]}
     if miyoo_sdk:
-        if product == FRONTEND or targets[host] != "linux-x86_64":
+        if targets[host] != "linux-x86_64":
             raise ValueError("--miyoo-sdk requires a Linux core build")
         targets[ARMV7] = "linux-armv7"
     if ndk:
-        if product == FRONTEND or targets[host] != "linux-x86_64":
+        if targets[host] != "linux-x86_64":
             raise ValueError("--android-ndk requires a Linux core build")
         tools = ndk.resolve() / "toolchains/llvm/prebuilt/linux-x86_64/bin"
-        targets[desktop.ANDROID] = "android-arm64"
+        targets[binaries.ANDROID] = "android-arm64"
 
     common = notices(src, product)
-    env = desktop.build_env(src)
+    env = binaries.build_env(src)
     if product in (P8, PICO):
         # Never embed a locally supplied reference font in public builds.
         env.pop("PICO_FONT", None)
@@ -359,13 +340,9 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
     env["CARGO_ENCODED_RUSTFLAGS"] += f"\x1f--remap-path-prefix={work}=/build"
     if host.endswith("msvc"):
         env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f-Clink-arg=/PDBALTPATH:%_PDB%"
-    if product == FRONTEND:
-        stem = "retroflux_pulse_libretro"
-        packages = ["-p", "retroflux", "-p", "retroflux-lab", "-p", "retroflux-pulse-libretro"]
-    else:
-        stem = product.replace("-", "_") + "_libretro"
-        packages = ["--lib", "-p", product + "-libretro"]
-        meta = tomllib.loads((src / "libretro/core-info.toml").read_text(encoding="utf-8"))
+    stem = product.replace("-", "_") + "_libretro"
+    packages = ["--lib", "-p", product + "-libretro"]
+    meta = tomllib.loads((src / "libretro/core-info.toml").read_text(encoding="utf-8"))
 
     # Build native first. Cross builds borrow desktop metadata; never load them.
     for triple, target in targets.items():
@@ -375,8 +352,8 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
         build_env = env
         if triple == ARMV7:
             build_env = armv7_env(env, miyoo_sdk)
-        elif triple == desktop.ANDROID:
-            build_env = desktop.android_env(env, tools)
+        elif triple == binaries.ANDROID:
+            build_env = binaries.android_env(env, tools)
         if use_pgo and pgo.profile_path(src, triple).is_file():
             build_env = pgo.profile_env(build_env)
             profile = pgo.rustflags(src, triple, build_env, work)
@@ -386,36 +363,24 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
             build_env = dict(build_env, CARGO_ENCODED_RUSTFLAGS=flags)
         elif use_pgo:
             print(f"{triple}: no matching play profile; building without PGO", flush=True)
-        desktop.run("cargo", "build", "--frozen", "--release", "--target", triple,
+        binaries.run("cargo", "build", "--frozen", "--release", "--target", triple,
                     *packages, env=build_env, cwd=src)
         release = work / "target" / triple / "release"
-        core = desktop.library(release, stem, folder, target)
+        core = binaries.library(release, stem, folder, target)
         if product == NG and (src / "src/m68k/NOTICE").read_bytes() not in core.read_bytes():
             raise ValueError("missing embedded Musashi notice")
         files[core.name] = core
-        if triple in (desktop.ANDROID, ARMV7):
-            nm = tools / "llvm-nm" if triple == desktop.ANDROID else "llvm-nm"
+        if triple in (binaries.ANDROID, ARMV7):
+            nm = tools / "llvm-nm" if triple == binaries.ANDROID else "llvm-nm"
             symbols = subprocess.check_output(
                 [nm, "-D", "--defined-only", "--extern-only", core],
                 text=True, timeout=30)
-            desktop.check_exports(symbols)
+            binaries.check_exports(symbols)
         else:
             abi = probe(core, product, src, work, env)
-        if product == FRONTEND:
-            if abi[:2] != ["Pulse", version]:
-                raise ValueError("wrong Pulse name or version")
-            for app in ("retroflux", "retroflux-lab"):
-                name = app + (".exe" if host.endswith("msvc") else "")
-                files[name] = release / name
-            desktop.probe(release, core, work)
-        else:
-            files[stem + ".info"] = render_info(meta, product, version, target, abi)
+        files[stem + ".info"] = render_info(meta, product, version, target, abi)
         if target == "macos-arm64":
-            for name in (core.name, "retroflux", "retroflux-lab"):
-                if name in files:
-                    desktop.run("codesign", "--verify", "--strict", files[name], cwd=folder)
-        if product == FRONTEND:
-            files["Cores/" + core.name] = files.pop(core.name)
+            binaries.run("codesign", "--verify", "--strict", core, cwd=folder)
         files["INSTALL.md"] = install(product, version, target, core.name)
         yield target, files
 
@@ -433,7 +398,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--product", required=True, choices=(FRONTEND, *LICENSES))
+    parser.add_argument("--product", required=True, choices=LICENSES)
     parser.add_argument("--version", required=True)
     parser.add_argument("--android-ndk", type=Path)
     parser.add_argument("--miyoo-sdk", type=Path)

@@ -9,7 +9,7 @@ publish.workspace = true
 retroflux-core.workspace = true
 retroflux-recording.workspace = true
 retroflux-sdk.workspace = true
-retroflux-video.workspace = true
+retroflux-frame.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

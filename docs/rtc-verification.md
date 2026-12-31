@@ -23,7 +23,7 @@ cannot do that. Do not change the system clock or intercept arbitrary core calls
    detect arbitrary wall-clock reads or assign this classification for you.
 
 A [full-context replay](suites.md#check-lifecycle-transitions) restores RAM,
-RTC and machine state in one worker. A [disk resume](autosaves.md) checks the
+RTC and machine state in one worker. A [disk resume](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/autosaves.md) checks the
 bytes between launches. Neither rewinds host time. Normal user playback keeps
 its existing RTC behavior, including any offline progress the core models.
 

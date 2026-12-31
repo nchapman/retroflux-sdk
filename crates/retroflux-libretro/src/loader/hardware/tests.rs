@@ -40,7 +40,7 @@ pub(in crate::loader) fn suspended_wayland_frame(window: crate::NativeWindow) {
     assert_eq!(frame, (3, 2, [255, 0, 0, 255].repeat(6)));
     window.suspended.set(false);
     window.update(
-        retroflux_video::Scale::Fit,
+        retroflux_frame::Scale::Fit,
         crate::NativeComposition {
             effects: ["invalid WGSL".to_owned()].into(),
             overlay: None,

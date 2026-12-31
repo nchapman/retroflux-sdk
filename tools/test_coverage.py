@@ -18,12 +18,26 @@ class CoverageSummary(unittest.TestCase):
             records = [
                 f"SF:{root.parent / 'dependency.rs'}\nDA:1,1",
                 "SF:tests/test-core/src/lib.rs\nDA:1,1",
+                "SF:tools/oracle/src/main.rs\nDA:1,1",
                 "SF:crates/demo/src/bindings.rs\nDA:1,1",
                 "SF:crates/demo/src/lib.rs\nDA:1,3\nDA:2,0\nDA:5,1",
             ]
             with patch.object(coverage, "ROOT", root):
                 counts = coverage.summarize("\nend_of_record\n".join(records))
             self.assertEqual(counts, {"demo": (1, 2), "Total": (1, 2)})
+
+    def test_lab_cores_and_loader_contribute_to_one_workspace_total(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            records = []
+            for package in ("apps/retroflux-lab", "cores/pulse", "crates/retroflux-libretro"):
+                source = root / package / "src/lib.rs"
+                source.parent.mkdir(parents=True)
+                source.write_text("fn hit() {}\n")
+                records.append(f"SF:{source}\nDA:1,1")
+            with patch.object(coverage, "ROOT", root):
+                counts = coverage.summarize("\nend_of_record\n".join(records))
+            self.assertEqual(counts["Total"], (3, 3))
 
     def test_floor_uses_unrounded_workspace_total_not_individual_packages(self):
         coverage.require_minimum({"a": (0, 1), "b": (9, 9), "Total": (9, 10)})

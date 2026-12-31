@@ -130,12 +130,8 @@ pin revisions separately and keep private files out of Git.
 
 Use `retroflux_compare::parity::Parity` as a **test dependency** to check that
 input, output and state survive the export boundary. This tests the adapter,
-not emulation accuracy. No recording is required. For a runnable, ROM-free
-example see the [Pulse test](../apps/retroflux/tests/pulse.rs):
-
-```sh
-cargo test --locked -p retroflux --test pulse exported_pulse_matches_native_frame_by_frame
-```
+not emulation accuracy. No recording is required. See the [original Pulse parity test](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/apps/retroflux/tests/pulse.rs)
+for a ROM-free example of the harness.
 
 If the export sets [video bounds or a nominal viewport](../CORE_SDK.md#export-variable-video-geometry),
 pass the **same unscaled** `retroflux_sdk::VideoGeometry` to

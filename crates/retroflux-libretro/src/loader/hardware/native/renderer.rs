@@ -250,7 +250,7 @@ impl Renderer {
         gl: &glow::Context,
         size: Size,
         viewport: Option<Rect>,
-        rotation: retroflux_video::Rotation,
+        rotation: retroflux_frame::Rotation,
         composition: &NativeComposition,
     ) -> Result<bool, String> {
         let rejected = if viewport.is_some() {
@@ -296,7 +296,7 @@ impl Renderer {
                 // Decide after installing effects: a rejected chain also draws stock.
                 if let Some((program, linear)) = self.coverage
                     && self.programs.is_empty()
-                    && retroflux_video::frame_shader::fractional(self.retained.size, filtered)
+                    && retroflux_frame::frame_shader::fractional(self.retained.size, filtered)
                 {
                     gl.bind_sampler(0, Some(linear));
                     triangle(gl, program, input, rotation);
@@ -370,7 +370,7 @@ fn triangle(
     gl: &glow::Context,
     program: glow::Program,
     input: glow::Texture,
-    rotation: retroflux_video::Rotation,
+    rotation: retroflux_frame::Rotation,
 ) {
     // SAFETY: Private context with a bound VAO. The shared vertex shader
     // generates all three vertices from gl_VertexID.

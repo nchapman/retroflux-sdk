@@ -23,11 +23,13 @@ def check_pin(root: Path, guest: Path, revision: str) -> str:
         raise ValueError(f'{guest.name}: need clean tracked files at matrix revision {revision}')
     packages = tomllib.loads((guest / 'Cargo.lock').read_text())['package']
     sources = {p.get('source') for p in packages if p['name'].startswith('retroflux-')
-               and 'github.com/nchapman/retroflux.git' in p.get('source', '')}
-    cpu = [p for p in packages if p['name'] in ('retroflux-cpu', 'retroflux-cpu-macros')]
-    if len(sources) != 1 or len(cpu) != 2 or any(p.get('source') not in sources for p in cpu):
+               and p.get('source', '').startswith('git+')}
+    required = {'retroflux-sdk', 'retroflux-cpu', 'retroflux-cpu-macros'}
+    shared = [p for p in packages if p['name'] in required]
+    if (len(sources) != 1 or len(shared) != len(required)
+            or {p['name'] for p in shared if p.get('source') in sources} != required):
         raise ValueError(f'{guest.name}: expected one shared toolkit/SDK pin')
-    match = re.fullmatch(r'git\+https://github\.com/nchapman/retroflux\.git\?rev=([0-9a-f]{40})#\1',
+    match = re.fullmatch(r'git\+https://github\.com/nchapman/retroflux(?:-sdk)?\.git\?rev=([0-9a-f]{40})#\1',
                          sources.pop())
     if not match or f'rev={match[1]}' not in (guest / 'tools/lab.sh').read_text().splitlines():
         raise ValueError(f'{guest.name}: SDK and Lab must have the same exact pin')

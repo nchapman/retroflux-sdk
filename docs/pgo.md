@@ -40,7 +40,7 @@ repository as your working directory. Use Python 3.12+ and the Rust version
 pinned by the core. Only the PGO path needs `rustup component add llvm-tools`.
 
 ```sh
-# Set SDK to the absolute path of the trusted Retroflux checkout.
+# Set SDK to the absolute path of the trusted Retroflux SDK checkout.
 python3 -B "$SDK/tools/pgo.py" build
 python3 -B "$SDK/tools/pgo.py" build --target aarch64-linux-android
 ```

@@ -1,7 +1,7 @@
 //! In-memory host sinks shared by native comparison and Lab workers.
 use retroflux_core::{AudioSink, AvInfo, AvSink, Host, InputSource, RumbleMotor, StereoSample};
+use retroflux_frame::SoftwareVideo;
 use retroflux_sdk::VideoGeometry;
-use retroflux_video::SoftwareVideo;
 
 #[derive(Clone, Default)]
 struct Audio {
@@ -170,7 +170,7 @@ impl Capture {
 /// Orient a requested screenshot without changing replay observations or
 /// paying for a second image on every comparison step. Preserve the count.
 pub fn screenshot(screen: &[u8], turns: u32) -> Result<std::borrow::Cow<'_, [u8]>, &'static str> {
-    let rotation = retroflux_video::Rotation::new(turns);
+    let rotation = retroflux_frame::Rotation::new(turns);
     if screen.is_empty() || rotation.turns() == 0 {
         return Ok(screen.into());
     }

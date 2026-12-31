@@ -109,7 +109,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(Path(args[0]).name, "llvm-nm")
                 self.assertIn("--defined-only", args)
                 stdout = symbols if args[-1].parent.name == "android-arm64" else "".join(
-                    f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS)
+                    f"0000 T retro_{name}\n" for name in release.binaries.EXPORTS)
             return subprocess.CompletedProcess(args, 0, stdout=stdout)
 
         with patch("subprocess.run", side_effect=command):
@@ -123,12 +123,12 @@ class ReleaseTests(unittest.TestCase):
         elf[:7] = bytes.fromhex("7f454c46 010101")
         elf[16:20] = bytes.fromhex("0300 2800")
         elf[36:40] = bytes.fromhex("00040005")
-        release.desktop.check_library(elf, "linux-armv7")
+        release.binaries.check_library(elf, "linux-armv7")
         for offset, value in [(4, 2), (5, 2), (16, 2), (18, 3), (37, 2), (37, 6), (39, 4)]:
             bad = elf.copy()
             bad[offset] = value
             with self.assertRaises(ValueError):
-                release.desktop.check_library(bad, "linux-armv7")
+                release.binaries.check_library(bad, "linux-armv7")
 
     def test_dc_and_ng_use_no_content_and_check_the_export(self):
         for port, extension, fullpath in (("dc", "chd", True), ("ng", "zip", False)):
@@ -289,7 +289,7 @@ class ReleaseTests(unittest.TestCase):
             release.render_info(meta, release.PSX, VERSION, "android-arm64", abi)
 
     def test_psx_builds_include_required_bios_metadata_but_no_bios(self):
-        self.build_psx("".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS))
+        self.build_psx("".join(f"0000 T retro_{name}\n" for name in release.binaries.EXPORTS))
         for target, suffix, extensions in (("linux-x86_64", ".so", "chd|cue|bin"),
                                             ("linux-armv7", ".so", "chd|cue|bin"),
                                             ("android-arm64", "_android.so", "chd|bin")):
@@ -312,65 +312,45 @@ class ReleaseTests(unittest.TestCase):
                     "notices/vendor/crate/LICENSES/Apache-2.0.txt", "notices/vendor/font/FiraMono-LICENSE",
                     "notices/vendor/retroflux-libretro-sys/libretro.h"})
 
-    def test_frontend_rejects_core_cross_targets_before_building(self):
-        self.write("Cargo.toml", '[workspace.package]\nversion="0.2.0"')
-        rust = "host: x86_64-unknown-linux-gnu\nrelease: 1.99.0\n"
+    def test_non_linux_host_rejects_core_cross_targets_before_building(self):
+        rust = "host: aarch64-apple-darwin\nrelease: 1.99.0\n"
         with patch("subprocess.check_output", return_value=rust):
             for ndk, sdk in ((self.work / "ndk", None), (None, self.work / "sdk")):
                 with self.subTest(ndk=ndk, sdk=sdk), self.assertRaisesRegex(ValueError, "Linux core build"):
-                    release.build(self.src, self.out, release.FRONTEND, VERSION, ndk, self.work, sdk)
+                    release.build(self.src, self.out, release.PSX, VERSION, ndk, self.work, sdk)
         self.assertEqual(list(self.out.iterdir()), [])
 
-    def test_windows_frontend_probes_pulse_and_packages_only_dynamic_build(self):
-        self.write("Cargo.toml", '[workspace.package]\nversion="0.2.0"')
-        self.write("LICENSE", "MIT")
-        self.write("crates/retroflux-libretro-sys/libretro.h", "header")
-        steps = []
-
+    def test_windows_package_contains_only_the_probed_core_and_distribution_files(self):
         def command(args, **kwargs):
             if args[0] == "rustc":
                 stdout = "host: x86_64-pc-windows-msvc\nrelease: 1.99.0\n"
             elif args[0] == "cargo":
                 self.assertIn("--frozen", args)
-                self.assertNotIn("--features", args)
-                self.assertEqual(list(args[-6:]), ["-p", "retroflux", "-p", "retroflux-lab",
-                                                  "-p", "retroflux-pulse-libretro"])
+                self.assertEqual(list(args[-3:]), ["--lib", "-p", "retroflux-psx-libretro"])
                 out = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / "x86_64-pc-windows-msvc/release"
                 out.mkdir(parents=True)
-                for app in ("retroflux.exe", "retroflux-lab.exe", "retroflux.pdb"):
-                    (out / app).write_bytes(b"app")
                 pe = bytearray(90)
                 pe[:2], pe[60] = b"MZ", 64
                 pe[64:70], pe[87], pe[88:] = b"PE\0\0\x64\x86", 0x20, b"\x0b\x02"
-                (out / "retroflux_pulse_libretro.dll").write_bytes(pe)
+                (out / "retroflux_psx_libretro.dll").write_bytes(pe)
+                (out / "retroflux_psx_libretro.pdb").write_bytes(b"debug")
                 stdout = None
-            elif args[0] == sys.executable:
-                stdout = b'["Pulse", "0.2.0", "pulse", false]'
             else:
-                self.assertEqual(args[3].name, "retroflux_pulse_libretro.dll")
-                if args[1] == "run":
-                    self.assertEqual(args[4:], ["--headless", "--frames", "60"])
-                steps.append((args[0].name, args[1]))
-                stdout = "Frames: 60\n"
-            return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+                self.assertEqual(args[0], sys.executable)
+                self.assertEqual(args[-3].name, "retroflux_psx_libretro.dll")
+                stdout = b'["retroflux-psx", "0.2.0", "chd|bin", true]'
+            return subprocess.CompletedProcess(args, 0, stdout=stdout)
 
-        with patch("subprocess.run", side_effect=command), patch.object(sys, "platform", "win32"):
-            release.build(self.src, self.out, release.FRONTEND, VERSION, None, self.work)
-        self.assertEqual(steps, [("retroflux-lab.exe", "conformance"), ("retroflux.exe", "run")])
-        with zipfile.ZipFile(self.out / "retroflux-0.2.0-windows-x86_64.zip") as archive:
-            self.assertIn("retroflux.exe", archive.namelist())
-            self.assertIn("retroflux-lab.exe", archive.namelist())
-            self.assertEqual([name for name in archive.namelist() if name.endswith(".dll")],
-                             ["Cores/retroflux_pulse_libretro.dll"])
-            install = archive.read("INSTALL.md")
-            self.assertIn(rb".\retroflux.exe ui ROOT", install)
-            self.assertIn(rb".\retroflux.exe run --core .\Cores/retroflux_pulse_libretro.dll --headless --frames 60", install)
-            self.assertNotIn(b"Omit --headless", install)
-            self.assertNotIn("retroflux.pdb", archive.namelist())
+        with patch("subprocess.run", side_effect=command):
+            release.build(self.src, self.out, release.PSX, VERSION, None, self.work)
+        with zipfile.ZipFile(self.out / "retroflux-psx-0.2.0-windows-x86_64.zip") as archive:
+            self.assertIn("retroflux_psx_libretro.dll", archive.namelist())
+            self.assertIn("retroflux_psx_libretro.info", archive.namelist())
+            self.assertNotIn("retroflux_psx_libretro.pdb", archive.namelist())
 
     def test_default_build_ignores_existing_profiles(self):
         self.write("libretro/pgo.txt.gz", "not a profile")
-        symbols = "".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS)
+        symbols = "".join(f"0000 T retro_{name}\n" for name in release.binaries.EXPORTS)
         with patch.object(release, "pgo") as pgo, patch.object(release_source, "pgo") as source_pgo:
             self.build_psx(symbols)
             self.assertEqual(pgo.mock_calls, [])
@@ -396,14 +376,14 @@ class ReleaseTests(unittest.TestCase):
 
     def test_only_matching_target_uses_profile_and_cargo_overrides(self):
         self.write(f"libretro/pgo-{release.ARMV7}.txt.gz", "profile")
-        symbols = "".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS)
+        symbols = "".join(f"0000 T retro_{name}\n" for name in release.binaries.EXPORTS)
         output = StringIO()
         with patch.object(release.pgo, "rustflags", return_value=["-Cprofile-use=play"]) as flags, \
                 patch.object(release.pgo, "check") as check, redirect_stdout(output):
             self.build_psx(symbols, ["-Cprofile-use=play"], only=release.ARMV7)
         flags.assert_called_once()
         check.assert_called_once()
-        for triple in ("x86_64-unknown-linux-gnu", release.desktop.ANDROID):
+        for triple in ("x86_64-unknown-linux-gnu", release.binaries.ANDROID):
             self.assertIn(f"{triple}: no matching play profile", output.getvalue())
 
     def test_every_target_is_built_with_the_play_profile(self):
@@ -414,7 +394,7 @@ class ReleaseTests(unittest.TestCase):
             triples.append(triple)
             return ["-Cprofile-use=play"]
 
-        symbols = "".join(f"0000 T retro_{name}\n" for name in release.desktop.EXPORTS)
+        symbols = "".join(f"0000 T retro_{name}\n" for name in release.binaries.EXPORTS)
         with patch.object(release.pgo, "rustflags", flags), patch.object(release.pgo, "check") as check:
             self.build_psx(symbols, ["-Cprofile-use=play"])
         self.assertEqual(sorted(triples), ["aarch64-linux-android", "armv7-unknown-linux-gnueabihf",
@@ -436,7 +416,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(list(self.out.iterdir()), [])
 
     def test_invalid_source_rejected_before_build(self):
-        for product, version in ((release.FRONTEND, VERSION), (release.PSX, "0.2.1")):
+        for product, version in (("retroflux", VERSION), (release.PSX, "0.2.1")):
             with self.assertRaisesRegex(ValueError, "product or version"):
                 release.validate_source(self.src, self.out, product, version)
         self.write("REVISION", "short")
@@ -484,16 +464,15 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(b"No sale or commercial use", doc)
         self.assertIn(b"complete corresponding source", doc)
 
-    def test_executable_modes_and_no_overwrite(self):
-        path = self.out / "frontend.zip"
+    def test_library_modes_and_no_overwrite(self):
+        path = self.out / "core.zip"
         with ExitStack() as rollback:
-            release.write_zip(path, {"retroflux": b"app", "retroflux-lab": b"lab", "LICENSE": b"MIT"}, rollback)
+            release.write_zip(path, {"core.so": b"library", "LICENSE": b"MIT"}, rollback)
             rollback.pop_all()
         with self.assertRaises(FileExistsError), ExitStack() as rollback:
             release.write_zip(path, {}, rollback)
         with zipfile.ZipFile(path) as archive:
-            for name in ("retroflux", "retroflux-lab"):
-                self.assertEqual(archive.getinfo(name).external_attr >> 16 & 0o777, 0o755)
+            self.assertEqual(archive.getinfo("core.so").external_attr >> 16 & 0o777, 0o644)
             self.assertEqual(archive.getinfo("LICENSE").external_attr >> 16 & 0o777, 0o644)
 
 

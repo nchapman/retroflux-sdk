@@ -9,14 +9,10 @@ publish.workspace = true
 blake3.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-retroflux-audio.workspace = true
 retroflux-compare.workspace = true
 retroflux-core.workspace = true
-retroflux-input.workspace = true
 retroflux-recording.workspace = true
-retroflux-runtime.workspace = true
 retroflux-sdk.workspace = true
-retroflux-video.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

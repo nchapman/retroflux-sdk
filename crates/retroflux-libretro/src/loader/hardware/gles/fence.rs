@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use khronos_egl as egl;
-use retroflux_video::GlesReady;
+use retroflux_frame::GlesReady;
 
 use super::{EGL, Egl};
 

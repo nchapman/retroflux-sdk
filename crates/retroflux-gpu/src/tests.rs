@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-#[ignore = "requires a GPU; run mise run video:check"]
+#[ignore = "requires a GPU; run mise run sdk:graphics"]
 fn captured_bgra_lease_returns_opaque_rgba_bytes() {
     let adapter =
         pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();

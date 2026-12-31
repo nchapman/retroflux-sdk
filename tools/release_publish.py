@@ -10,20 +10,18 @@ import tempfile
 import zipfile
 
 import release_notices
+from release_source import PRODUCTS
 from package_core import NUMBER, TARGETS, digest, regular, sums
 
 
 def verify(folder, product, tag, revision):
     if (not re.fullmatch(rf"v{NUMBER}\.{NUMBER}\.{NUMBER}", tag)
             or not re.fullmatch(r"[0-9a-f]{40}", revision)
-            or not re.fullmatch(r"retroflux(?:-(?:gb|gba|nes|snes|genesis|psx|p8|pico|dc|ng))?", product)):
+            or product not in PRODUCTS):
         raise ValueError("invalid release identity")
     stem = f"{product}-{tag[1:]}"
     source = f"{stem}-source-vendored.tar.gz"
-    targets = set(TARGETS)
-    if product == "retroflux":
-        targets.difference_update(("android-arm64", "linux-armv7"))
-    expected = {source} | {f"{stem}-{target}.zip" for target in targets}
+    expected = {source} | {f"{stem}-{target}.zip" for target in TARGETS}
     actual = {p.name for p in folder.iterdir()} - {"SHA256SUMS"}
     if actual != expected:
         raise ValueError(f"unexpected or missing artifacts: {sorted(actual ^ expected)}")
@@ -65,9 +63,7 @@ def release_notes(product, body):
     body = body.replace("Source release only. [Build instructions]", "[Build instructions]").strip()
     if "<!-- retroflux-packages -->" in body:
         return body
-    instructions = ("Download the desktop ZIP for your platform. It includes Retroflux, Lab and Pulse. "
-                    "Download emulator cores separately." if product == "retroflux" else
-                    "Download the ZIP for your platform. It includes a libretro core and its `.info` file. "
+    instructions = ("Download the ZIP for your platform. It includes a libretro core and its `.info` file. "
                     "Linux ARM 32-bit (linux-armv7) targets ARMv7 hard-float devices such as the Miyoo Mini, not x86. "
                     "Android ARM64 packages are libraries, not APKs. Both ARM builds receive static checks only.")
     if product == "retroflux-ng":

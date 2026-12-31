@@ -1,4 +1,4 @@
-"""Run routine Rust coverage, optionally adding the live device suites."""
+"""Measure SDK production coverage without external cores or live devices."""
 
 import argparse
 import os
@@ -17,7 +17,7 @@ def cov(*args, exports=False):
     if exports:
         # Different test cores export the same retro_* names. Keep unused definitions
         # and their counters together so LLVM can match every function hash. Applying
-        # this to desktop dependencies can pull in unavailable platform symbols.
+        # this to platform dependencies can pull in unavailable platform symbols.
         env["RUSTFLAGS"] = env.get("RUSTFLAGS", "") + " -C link-dead-code=yes"
     subprocess.run(["cargo", "llvm-cov", *args], cwd=ROOT, env=env, check=True)
 
@@ -42,7 +42,7 @@ def summarize(lcov):
             continue
         if len(path.parts) < 4 or path.parts[2] != "src":
             continue
-        if path.parts[0] not in ("apps", "crates", "cores", "tools"):
+        if path.parts[0] not in ("apps", "crates", "cores"):
             continue
         if path.name in ("bindings.rs", "tests.rs") or "tests" in path.parts:
             continue
@@ -84,22 +84,18 @@ def report(name):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--devices", action="store_true")
-    args = parser.parse_args()
+    argparse.ArgumentParser(description=__doc__).parse_args()
     cov("clean", "--workspace", "--locked")
     test("--workspace", *(f"--exclude={p}" for p in EXPORTS))
     test(*(f"--package={p}" for p in EXPORTS), exports=True)
     test("-p", "retroflux-libretro-export", "--features", "oracle", "--test", "export", exports=True)
     # These tests supply GL procedures and frontend callbacks, not a live device.
     test("-p", "retroflux-graphics", "--features", "gl,gles")
+    test("-p", "retroflux-libretro", "--features", "gpu,gles", "--lib")
+    test("-p", "retroflux-frame", "--all-features")
     test("-p", "retroflux-libretro-export", "--features", "gl,gles",
          "--test", "hardware", "--test", "gles", exports=True)
     require_minimum(report("routine"))
-    if args.devices:
-        test("-p", "retroflux-video", "--", "--ignored", "presenter::")
-        test("-p", "retroflux-ui", "--test", "renderer", "--", "--ignored", "--test-threads=1")
-        report("combined")
 
 
 if __name__ == "__main__":

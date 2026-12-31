@@ -1,5 +1,5 @@
 name: Playtest report
-description: Report a game, core or frontend problem with a reproducible checkpoint.
+description: Report a core or Lab problem with a reproducible checkpoint.
 title: "[Playtest] "
 body:
   - type: markdown
@@ -31,7 +31,7 @@ body:
   - type: input
     id: host
     attributes:
-      label: Frontend version, operating system, device and CPU
+      label: Lab or host version, operating system, device and CPU
     validations:
       required: true
   - type: input

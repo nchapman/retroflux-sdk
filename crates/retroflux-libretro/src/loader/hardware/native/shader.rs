@@ -5,7 +5,7 @@ use glow::HasContext;
 use naga::back::glsl;
 use naga::valid::{Capabilities, ModuleInfo};
 use naga::{ShaderStage, proc};
-use retroflux_video::frame_shader;
+use retroflux_frame::frame_shader;
 
 use crate::loader::native::effect::{self, Error};
 pub(super) use frame_shader::NEAREST;

@@ -11,10 +11,6 @@ run = "cargo test --locked --workspace"
 description = "Require 90% routine Rust production line coverage without external cores or devices"
 run = "python3 tools/coverage.py"
 
-[tasks."coverage:devices"]
-description = "Measure routine coverage, then add GPU presenter and UI renderer tests"
-run = "python3 tools/coverage.py --devices"
-
 [tasks."docs:check"]
 description = "Test the offline link checker and verify local Markdown links"
 run = [
@@ -76,21 +72,19 @@ case "$(uname -s)" in
     Darwin) apis=gl ;;
     *) echo 'SDK device checks require Linux or macOS' >&2; exit 1 ;;
 esac
+cargo test --release --locked -p retroflux-gpu --lib -- --ignored --test-threads=1
 cargo build --release --locked -p retroflux-pulse-libretro --features "$apis"
 cargo test --release --locked -p retroflux-pulse-libretro --features "$apis" --test graphics -- --ignored --nocapture --test-threads=1
 if test "$(uname -s)" = Linux; then
     cargo test --release --locked -p retroflux-libretro --features vulkan --lib discarded_resize -- --ignored --nocapture
-    WGPU_BACKEND=vulkan cargo test --release --locked -p retroflux-window --features sdk-graphics --test sdk_graphics -- --ignored --nocapture
-    cargo test --release --locked -p retroflux --test hardware_bench compiled_pulse_desktop -- --ignored --exact --nocapture
     sh tools/sdk-gles.sh
 else
     cargo test --release --locked -p retroflux-libretro --features gl,gpu --lib -- --ignored display_lease_survives_resize metal_preserves_gl_
-    cargo test --release --locked -p retroflux --test hardware_macos compiled_pulse_macos_gl -- --ignored --exact --nocapture
 fi
 '''
 
 [tasks."sdk:graphics:gles"]
-description = "Check native and exported GLES 2.0–3.2, Lab and windowed playback on Linux Mesa/Wayland"
+description = "Check native and exported GLES 2.0–3.2, and Lab on Linux Mesa/Wayland"
 run = '''
 set -eu
 test "$(uname -s)" = Linux || { echo 'Requires Linux Mesa and Wayland' >&2; exit 1; }
@@ -100,24 +94,13 @@ sh tools/sdk-gles.sh
 '''
 
 [tasks."sdk:graphics:macos-vulkan"]
-description = "Check native, exported and windowed Vulkan on a Mac with MoltenVK"
+description = "Check native and exported Vulkan on a Mac with MoltenVK"
 run = '''
 set -eu
 test "$(uname -s)" = Darwin || { echo 'Requires macOS and MoltenVK' >&2; exit 1; }
 cargo build --release --locked -p retroflux-pulse-libretro --features vulkan
 cargo test --release --locked -p retroflux-pulse-libretro --features vulkan --test graphics -- --ignored --nocapture
 cargo test --release --locked -p retroflux-libretro --features vulkan,gpu --lib loader::vulkan:: -- --include-ignored --test-threads=1
-cargo test --release --locked -p retroflux-window --features sdk-graphics --test sdk_graphics -- --ignored --nocapture
-cargo test --release --locked -p retroflux --test hardware_macos compiled_pulse_macos_vulkan -- --ignored --exact --nocapture
-'''
-
-[tasks."vulkan:bench:macos"]
-description = "Compare windowed Vulkan readback and Metal sharing with the C fixture on macOS"
-run = '''
-set -eu
-test "$(uname -s)" = Darwin || { echo 'Requires macOS and MoltenVK' >&2; exit 1; }
-cargo test --release --locked -p retroflux --test hardware_macos vulkan_readback_baseline -- --ignored --exact --nocapture
-cargo test --release --locked -p retroflux --test hardware_macos vulkan_metal -- --ignored --exact --nocapture
 '''
 
 [tasks."release:check"]
@@ -125,37 +108,28 @@ description = "Test PGO, core packaging and release tools without private inputs
 run = [
     "python3 -B tools/test_pgo.py",
     "python3 -B tools/test_package_core.py",
-    "python3 -B tools/test_bundled_cores.py",
     "python3 -B tools/test_build_binaries.py",
     "python3 -B -m unittest discover -s tools -p 'test_release_*.py'",
 ]
 
 [tasks.check]
+description = "Check SDK, Lab, Pulse and emulator tooling without private inputs"
 run = [
     { task = "docs:check" },
-    "python3 -B tools/test_check_frontend.py",
-    "python3 -B tools/check_frontend.py",
     "python3 -B tools/test_native_bench.py",
     "python3 -B -m unittest discover -s tools/native -t .",
-    "python3 -B tools/test_frontend_bench.py",
     { task = "dsp:check" },
-    { task = "saves:recovery" },
     "python3 -B -m unittest discover -s tools/cpu_gate -t .",
     "cargo test --locked -p retroflux-cpu --example cpu_bench",
     { task = "recompiler:check" },
     "python3 -B tools/test_coverage.py",
     { task = "release:check" },
-    "python3 -B tools/playtest_tests.py",
-    "cargo test --locked -p retroflux-frontend --no-default-features --features device-audio --test playback",
     "python3 -B -m unittest discover -s tools -p 'test_playtest_*.py'",
     "sh tools/test-fetch-core.sh",
-    "sh tools/test-handheld-package.sh",
     "python3 -B -m unittest discover -s tools/gb-investigate",
     "cargo fmt --all --check",
-    "cargo check --locked -p retroflux-player -p retroflux-test-host -p retroflux-browser -p retroflux-ui --no-default-features",
-    "cargo check --locked -p retroflux-audio --no-default-features --features simulation",
-    "cargo test --locked -p retroflux-ui --no-default-features --features software",
     "cargo clippy --locked --workspace --all-targets -- -D warnings",
+    "cargo check --locked --workspace --all-features --all-targets",
     { task = "build" },
     { task = "test" },
     "cargo test --locked -p retroflux-cpu --features record",
@@ -163,195 +137,13 @@ run = [
     "cargo test --locked -p retroflux-libretro-export --features gles --test gles",
     "cargo test --locked -p retroflux-graphics --features gl,gles",
     "cargo test --locked -p retroflux-pulse --features gles",
+    "cargo test --locked -p retroflux-frame --all-features",
+    "cargo test --locked -p retroflux-libretro --features gpu,gles --lib",
 ]
-
-[tasks."pulse:stage-gles"]
-description = "Stage the separate Pulse core with GLES for the SDL2 handheld host"
-run = "python3 -B tools/stage_pulse.py --gles"
-
-[tasks."handheld:run"]
-depends = ["pulse:stage-gles"]
-description = "Run Retroflux Handheld with the windowed Brick profile against target/brick/sd"
-env = { MESA_GLES_VERSION_OVERRIDE = "2.0" }
-run = "cargo run --locked --release -p retroflux-handheld --features handheld -- --local target/brick/sd"
-
-[tasks."handheld:test"]
-depends = ["pulse:stage-gles"]
-description = "Test handheld controls, Mesa GLES 2/3 rendering and a three-second Pulse session"
-env = { MESA_GLES_VERSION_OVERRIDE = "2.0" }
-run = [
-    "cargo clippy --locked -p retroflux-handheld --features parity --all-targets -- -D warnings",
-    "cargo test --locked -p retroflux-ui --no-default-features --features gles",
-    "cargo build --locked -p retroflux-test-core",
-    "cargo test --locked -p retroflux-frontend --no-default-features --features device-audio --test playback",
-    "cargo build --locked -p retroflux-pulse-libretro --features gles",
-    "cargo test --locked -p retroflux-video --no-default-features --features gles",
-    "cargo test --locked -p retroflux-handheld --features parity -- --include-ignored --skip display::scaling::cached_stripes --skip software_core_to_gles --skip vulkan_composes_and_presents_retained_video --skip fallback_updates_launch_preference --skip restore_prefers_the_actual_library --test-threads=1",
-    "MESA_GLES_VERSION_OVERRIDE=3.0 cargo test --locked -p retroflux-handheld --features parity --bin retroflux-handheld display::scaling::cached_stripes -- --ignored --exact --nocapture",
-    "RETROFLUX_RENDERER=gles cargo run --locked --release -p retroflux-handheld --features handheld -- --probe",
-]
-
-[tasks."handheld:vulkan"]
-description = "Verify hardware Vulkan presentation, driver switching and fallback with Pulse (Linux)"
-run = """
-set -eu
-exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
-flock -w 120 9
-cargo test --locked --release -p retroflux-handheld --features parity vulkan_composes_and_presents_retained_video -- --ignored --nocapture
-sh tools/handheld-vulkan.sh
-"""
-
-[tasks."handheld:check"]
-description = "Lint the AArch64 handheld host against the LessUI SDK"
-run = "sh tools/handheld-build.sh check"
-
-[tasks."handheld:build"]
-description = "Build Retroflux Handheld for a specific Linux handheld"
-usage = '''
-arg "<device>" help="Target device" {
-    choices "brick" "rg40xxv"
-}
-'''
-run = 'sh tools/handheld-build.sh build "${usage_device?}"'
-
-[tasks."handheld:audio"]
-description = "Build the silent audio startup comparison for the Brick"
-run = "sh tools/handheld-build.sh audio"
-
-[tasks."handheld:smoke"]
-description = "Run the Brick build's Pulse and state diagnostic under QEMU"
-run = "sh tools/handheld-build.sh smoke"
-
-[tasks."handheld:package"]
-description = "Stage a local LessUI Tools pak for the TrimUI Brick"
-run = "sh tools/handheld-build.sh package"
-
-[tasks."miyoo:run"]
-depends = ["pulse:stage"]
-description = "Run the software handheld host in a local SDL 1.2 window"
-usage = '''
-flag "--high-resolution" help="Use the 752x560 panel instead of 640x480"
-'''
-run = '''
-mode=--local
-if [ "${usage_high_resolution:-false}" = true ]; then mode=--local-560p; fi
-cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- "$mode" target/miyoo/sd
-'''
-
-[tasks."miyoo:test"]
-depends = ["pulse:stage"]
-description = "Test RGB565, custom audio, Mini controls and both SDL dummy surfaces locally"
-env = { SDL_VIDEODRIVER = "dummy", SDL_AUDIODRIVER = "dummy" }
-run = [
-    "cargo clippy --locked -p retroflux-handheld --features miyoo --all-targets -- -D warnings",
-    "cargo test --locked -p retroflux-ui --no-default-features --features software",
-    "cargo test --locked -p retroflux-video -p retroflux-frontend --no-default-features --features retroflux-frontend/playback,retroflux-frontend/software",
-    "cargo test --locked -p retroflux-audio --no-default-features --features playback",
-    "cargo test --locked -p retroflux-handheld --features miyoo",
-    "cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- --smoke",
-    "cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- --smoke-560p",
-    "cargo run --locked --release -p retroflux-handheld --bin retroflux-miyoo --features miyoo -- --smoke-onion",
-]
-
-[tasks."miyoo:build"]
-description = "Build the ARMv7 SDL 1.2 host for Miyoo Mini"
-run = "sh tools/miyoo-build.sh build"
-
-[tasks."miyoo:smoke"]
-description = "Exercise the packaged Cortex-A7 binary under QEMU at both Mini resolutions"
-run = "sh tools/miyoo-build.sh smoke"
-
-[tasks."miyoo:parity"]
-description = "Compare software UI to wgpu and native RGB565 fixtures to Cortex-A7 QEMU"
-run = [
-    "cargo test --locked --release -p retroflux-ui --features software --test renderer -- --include-ignored",
-    "sh tools/miyoo-build.sh smoke --compare",
-]
-
-[tasks."miyoo:package"]
-description = "Stage a local LessUI Tools pak for the Miyoo Mini"
-run = "sh tools/miyoo-build.sh package"
-
-[tasks."android:build"]
-description = "Build a locally signed ARM64 Android APK with the bundled emulators"
-tools = { android-sdk = "9.0", java = "temurin-11" }
-run = "sh apps/retroflux-android/build.sh"
-
-[tasks."android:check"]
-description = "Lint the ARM64 Android host and shared dependencies"
-tools = { android-sdk = "9.0", java = "temurin-11" }
-run = "sh apps/retroflux-android/build.sh check"
-
-[tasks."android:run"]
-description = "Build, install and launch Retroflux on the single USB Android device"
-tools = { android-sdk = "9.0" }
-depends = ["android:build"]
-run = [
-    "adb -d install -r target/android/retroflux.apk",
-    "adb -d shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n org.retroflux.handheld/.MainActivity",
-]
-
-[tasks."macos:check"]
-description = "Exercise bundled MoltenVK with Pulse on an Apple silicon desktop"
-run = '''
-set -eu
-test "$(uname -sm)" = "Darwin arm64" || { echo 'Requires Apple silicon' >&2; exit 1; }
-cargo build --release --locked -p retroflux-pulse-libretro --features vulkan
-cargo test --release --locked -p retroflux --test hardware_macos \
-    --config 'target.aarch64-apple-darwin.runner = ["sh", "macos/test-moltenvk.sh"]' \
-    compiled_pulse_macos_vulkan -- --ignored --exact --nocapture
-'''
-
-[tasks."macos:build"]
-description = "Build an ad hoc signed Retroflux.app with the bundled emulators"
-run = "sh apps/retroflux/macos/build.sh"
-
-[tasks."build:candidates"]
-description = "Build private v0.1.0 binaries from pinned source archives and run desktop probes"
-run = "python3 -B tools/build_binaries.py"
 
 [tasks."package:core"]
 description = "Stage one reviewed libretro core as a local ZIP with SHA-256 checksums"
 run = "python3 -B tools/package_core.py"
-
-[tasks.run]
-run = "cargo run --locked --release -p retroflux --"
-
-[tasks."xml:validate"]
-description = "Strictly validate XML: gamelist, es_systems, theme or capabilities followed by file paths"
-run = "python3 -B tools/library-oracle/test_schemas.py"
-
-[tasks."xml:check"]
-description = "Check the Retroflux ES-DE XML profiles (requires xmllint; optional ESDE and THEME checkouts)"
-run = [
-    "python3 -B tools/library-oracle/test_schemas.py",
-    "python3 -B tools/theme-oracle/test_schemas.py",
-]
-
-[tasks."library:check"]
-description = "Test library, browser, frontend and XML validation contracts offline"
-run = [
-    { task = "xml:check" },
-    "cargo test --locked --release -p retroflux-library -p retroflux-browser -p retroflux-frontend",
-    "cargo test --locked --release -p retroflux-library --example library_bench",
-]
-
-[tasks."library:oracle"]
-description = "Compare generated fixtures to pinned ES-DE (set ESDE and PUGIXML)"
-run = "bash tools/library-oracle/check.sh"
-
-[tasks."library:bench"]
-description = "Benchmark a generated catalog with scraped metadata (10,000 games by default)"
-run = "cargo run --locked --release -p retroflux-library --example library_bench --"
-
-[tasks."theme:oracle"]
-description = "Compare resolved themes against the pinned headless ES-DE parser"
-run = "bash tools/theme-oracle/check.sh"
-
-[tasks.ui]
-depends = ["pulse:stage"]
-description = "Open the launcher (optional trusted root containing ROMs, BIOS and Cores)"
-run = "cargo run --locked --release -p retroflux -- ui"
 
 [tasks.lab]
 run = "cargo run --locked --release -p retroflux-lab --"
@@ -404,107 +196,13 @@ run = [
 description = "Fetch the pinned Gambatte core for opt-in macOS ARM64 tests"
 run = "sh tools/fetch-core.sh gambatte"
 
-[tasks.compatibility]
-description = "Verify pinned macOS ARM64 cores and run isolated headless probes"
-depends = ["gambatte:check"]
-run = [
-    "sh tools/fetch-core.sh nestopia",
-    "sh tools/fetch-core.sh mesen2",
-    "sh tools/fetch-core.sh snes9x",
-    'RETROFLUX_CORES="$PWD/target/compatibility" cargo test --locked -p retroflux --test compatibility -- --ignored --nocapture',
-]
-
-[tasks."gambatte:check"]
-description = "Inspect the verified macOS ARM64 Gambatte build (no ROM required)"
-depends = ["gambatte:fetch"]
-run = 'RETROFLUX_GAMBATTE="$PWD/target/compatibility/gambatte/gambatte_libretro.dylib" cargo test --locked -p retroflux --test info -- --ignored --exact gambatte'
-
-[tasks."video:check"]
-description = "Check GPU presentation, UI rendering and the custom Pulse example window"
-run = [
-    "cargo test --locked -p retroflux-gpu --lib -- --ignored --test-threads=1",
-    "cargo test --locked -p retroflux-video --features slang presenter:: -- --ignored --test-threads=1",
-    "cargo test --locked -p retroflux-ui --test renderer -- --ignored --test-threads=1",
-    "cargo run --locked -p retroflux-window --example custom_player -- --smoke",
-]
-
 [tasks."recording:bench"]
 description = "Compare synthetic controller recordings across input patterns"
 run = 'cargo run --locked --release -p retroflux-recording --example encodings'
 
-[tasks."video:bench"]
-description = "Measure software frame handoff and RGB565 Fit scaling without a GPU"
-run = 'cargo test --locked --release -p retroflux-video --no-default-features benchmark_ -- --ignored --nocapture --test-threads=1'
-
-[tasks."hardware:check"]
-description = "Check GL and Vulkan composition, pause and preview parity (Linux Wayland)"
-run = """
-set -eu
-test "$(uname -s)" = Linux || { echo 'hardware:check requires Linux Wayland' >&2; exit 1; }
-exec 9>>"$XDG_RUNTIME_DIR/retroflux-gpu.lock"
-flock -w 120 9
-cargo test --locked --release -p retroflux-libretro --features gpu,gles --lib native -- --ignored --nocapture --test-threads=1
-cargo test --locked --release -p retroflux --test hardware_bench ordinary_playback -- --ignored --nocapture --test-threads=1
-"""
-
-[tasks."hardware:bench"]
-description = "Measure release CLI GL readback and windowed CPU/GPU transfer (Linux)"
-run = 'cargo test --locked --release -p retroflux --test hardware_bench hardware_pipeline -- --ignored --nocapture'
-
-[tasks."vulkan:bench"]
-description = "Measure Vulkan core-to-display transfers and fence waits (Linux)"
-run = """
-test "$(uname -s)" = Linux || { echo 'vulkan:bench requires Linux' >&2; exit 1; }
-WGPU_BACKEND=vulkan cargo test --locked --release -p retroflux-libretro --features gpu --lib loader::vulkan::bench:: -- --ignored --nocapture --test-threads=1
-"""
-
-[tasks."frontend:bench"]
-description = "Compare frontend release performance with a trusted checkout (--base PATH)"
-run = "python3 -B tools/frontend_bench.py"
-
 [tasks."vulkan:bench:copy"]
 description = "Compare host Vulkan pixel conversions without a GPU"
 run = "cargo test --locked --release -p retroflux-libretro --lib loader::vulkan::readback::tests::conversion::bench_copy_xrgb -- --exact --ignored --nocapture"
-
-[tasks."audio:bench"]
-description = "Measure streaming resampler and stereo queue throughput without an audio device"
-run = 'cargo test --locked --release -p retroflux-audio benchmark_stereo_pipeline -- --ignored --nocapture'
-
-[tasks."saves:recovery"]
-description = "Exercise save recovery including failures before and after rename"
-run = "cargo test --locked -p retroflux-runtime --features storage-simulation --lib save::tests"
-
-[tasks."saves:check"]
-description = "Verify headless saves, states and launcher resume without devices"
-run = [
-    { task = "saves:recovery" },
-    "cargo test --locked -p retroflux --test saves --test states",
-    "cargo test --locked -p retroflux --bin retroflux launcher::resume",
-]
-
-[tasks."pulse:stage"]
-description = "Build Pulse as a separate core for local release-mode launchers"
-run = "python3 -B tools/stage_pulse.py"
-
-[tasks."pulse:check"]
-description = "Compare native Pulse with its exported libretro cdylib frame by frame"
-run = "cargo test --locked -p retroflux --test pulse"
-
-[tasks."oracle:fetch"]
-description = "Verify or fetch the pinned RetroArch release under target/oracle (macOS ARM64)"
-run = "sh tools/oracle/fetch.sh"
-
-[tasks."oracle:capture"]
-description = "Run both local fixtures under Retroflux and RetroArch in isolated directories"
-depends = ["oracle:fetch"]
-run = [
-    "cargo build --locked --target-dir target/oracle/build -p retroflux -p retroflux-test-core -p retroflux-pulse-libretro --features retroflux-pulse-libretro/oracle",
-    "cargo run --locked -p retroflux-oracle -- capture",
-]
-
-[tasks."oracle:compare"]
-description = "Check the latest complete capture against versioned compatibility assertions"
-run = "cargo run --locked -p retroflux-oracle -- compare"
 
 [tasks.test-core]
 description = "Build the independent diagnostic libretro core"

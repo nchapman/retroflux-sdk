@@ -1,40 +1,30 @@
-# Retroflux
+# Retroflux SDK
 
-Rust emulator SDK, frontend and Lab. **Read upstream source.** We want an
-architecture that fits Retroflux, not a clean-room development process.
-Apply this approach to plans, scaffolds, handoffs and delegated tasks.
+Rust emulator authoring, verification and libretro interoperability. The
+[workspace boundaries](docs/architecture.md) exclude the player and OS
+device backends for playback. Keep one implementation for Lab and embedders.
 
-## Platform capabilities
+## Commands
 
-- Before extending one adapter, [trace the whole capability](docs/design.md#trace-a-capability-across-the-platform):
-  show the core-author and embedder APIs, native and libretro paths, and Lab
-  verification. Identify unsupported paths explicitly. A loader-only feature
-  is not SDK support.
+- `mise run check` gates code changes. For docs alone, stage new Markdown
+  files before `mise run docs:check`; it uses Git's file list.
+- `mise run lab -- new --help` [scaffolds a port](docs/scaffold.md).
+  `mise run scaffold:check` also checks the published pin.
+- `mise run lab -- playtest --help` and `mise run lab -- suite generate --help`
+  cover [one route](docs/playtest.md) and [recording suites](docs/suites.md).
+- Run `mise run bindings:check` after libretro ABI changes. For renderer work,
+  compare software, direct and exported Pulse with `mise run sdk:graphics`.
+  Report missing targets and device checks; don't disable features to pass.
 
-## Frontend
+## Conventions
 
-- [One frontend owns application behavior](docs/architecture.md#where-application-behavior-belongs).
-  Hosts supply facts, trusted resources and OS operations. Don't fork selection,
-  launch, input or lifecycle policy by host, even inside the frontend crate.
-  Trace all interactive callers and test equivalent facts across host layouts.
-
-- Consult [RetroArch source](https://github.com/libretro/RetroArch) early
-  when designing features, debugging compatibility or evaluating architecture.
-  Trace the relevant code paths rather than guessing from black-box probes.
-- Distinguish the libretro contract from RetroArch's choices. Learn from its
-  design and tradeoffs, then implement in idiomatic Rust using Retroflux's
-  ownership and crate boundaries. Don't copy or mechanically translate code.
-- Cite the revision for decisions that depend on upstream behavior. Test the
-  result. See [frontend research and provenance](docs/clean-room.md).
-- Optimize the [normal player experience](docs/design.md#make-the-engineering-decisions),
-  not a benchmark-only path. Pick the implementation automatically. Menus,
-  shaders, paused redraws and save previews are requirements, not tradeoffs.
-- For renderer changes, follow the [presentation gate](docs/hardware-bench.md#presentation-gate).
-  Verify behavior before comparing speed. Report missing coverage explicitly;
-  a faster run with features disabled is not a replacement.
-
-## Emulator ports
-
+- [Trace the whole capability](docs/design.md#trace-a-capability-across-the-platform)
+  across author and embedder APIs, native, import, export and Lab. Identify
+  unsupported paths explicitly. Loader support alone isn't SDK support.
+- Read [RetroArch source](https://github.com/libretro/RetroArch) early for
+  compatibility and architecture decisions. Distinguish its choices from
+  the libretro contract. Cite the revision and test the result. See
+  [research and provenance](docs/clean-room.md).
 - Read the pinned emulator source and port behavior into idiomatic Rust.
   Record revision, license and attribution; respect file-specific terms and
   notices. Do not copy reference code or impose a black-box-only rule.
@@ -43,20 +33,7 @@ Apply this approach to plans, scaffolds, handoffs and delegated tasks.
   Build a working power-on path early. Verify with targeted probes and frozen
   replay; don't wait for the full recording campaign.
 
-## Commands
-
-From this checkout, use the release-mode mise tasks:
-
-- `mise run lab -- new --help` — [scaffold a port](docs/scaffold.md).
-- `mise run lab -- playtest --help` — [play one route](docs/playtest.md).
-- `mise run lab -- suite generate --help` — [record a suite](docs/suites.md).
-- `mise run ui -- --help` — play from the library. All interactive hosts use
-  the [frontend worker](docs/architecture.md#windowed-playback); `run` is headless only.
-
-Run `mise run check` for code changes. For docs only, stage new Markdown
-files before `mise run docs:check`; the checker uses Git’s file list.
-
-## CPU changes
+### CPU changes
 
 - For CPU toolkit, decoder, arithmetic, dispatch or execution-loop changes, run
   `mise run cpu:check` and follow the [performance gate](docs/cpu-performance.md).
@@ -67,13 +44,13 @@ files before `mise run docs:check`; the checker uses Git’s file list.
   a digest or replay mismatch. After repinning, run `cpu:verify` on a trusted
   machine with explicit authorization for the local projects.
 
-## Recompiler changes
+### Recompiler changes
 
 - Run `mise run recompiler:check` and `mise run recompiler:bench -- --base <known-good>`,
   then [compare a guest](docs/recompiler.md#checking-a-change). Explain any case
   that got slower. Never waive another state.
 
-## Recording gameplay
+### Recording gameplay
 
 - Use the port’s existing tooling and approved AI playtester for new gameplay.
   [Project trials](docs/projects.md#prepare-a-new-trial) require `--player model`
@@ -96,3 +73,5 @@ files before `mise run docs:check`; the checker uses Git’s file list.
   [regressions/](docs/regressions.md). Keep private trials, locks, reports, ROMs,
   firmware, saves, private paths, endpoints and credentials out of Git.
   Never print `.env` contents.
+- Publish a verified SDK revision before repinning consumers. Never commit
+  path overrides or unpublished revisions. See [release gates](docs/releases.md).

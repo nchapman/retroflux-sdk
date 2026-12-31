@@ -53,11 +53,11 @@ pub(super) trait Device {
     fn shared_gles(
         &mut self,
         _: (u32, u32),
-    ) -> Result<Option<retroflux_video::GlesFrame>, GraphicsError> {
+    ) -> Result<Option<retroflux_frame::GlesFrame>, GraphicsError> {
         Ok(None)
     }
     #[cfg(all(target_os = "linux", feature = "gles"))]
-    fn capture_gles(&self, _: &retroflux_video::GlesFrame) -> Result<Vec<u8>, GraphicsError> {
+    fn capture_gles(&self, _: &retroflux_frame::GlesFrame) -> Result<Vec<u8>, GraphicsError> {
         Err("not a GLES device".into())
     }
     fn discard(&mut self) {}
@@ -117,7 +117,7 @@ impl<S> OffscreenVideo<S> {
     #[cfg(all(target_os = "linux", feature = "gles"))]
     pub fn capture_gles(
         &mut self,
-        frame: &retroflux_video::GlesFrame,
+        frame: &retroflux_frame::GlesFrame,
     ) -> Result<Vec<u8>, GraphicsError> {
         let pixels = self
             .active

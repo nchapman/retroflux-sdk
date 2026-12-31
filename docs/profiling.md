@@ -8,7 +8,7 @@ native harness. For offline analysis use **capture JSON**, not report JSON.
 ## Run a native capture
 
 Start with `mise tasks` and the port’s `mise.toml` in the **root of a trusted
-port Git checkout**, not the Retroflux workspace. Use the configured tasks:
+port Git checkout**, not the Retroflux SDK workspace. Use the configured tasks:
 they select the pinned Lab, harness arguments and any support files. Check
 that you trust any local configuration they pass. On Unix, use Python 3.9+,
 Git, tar and the port’s Rust toolchain. A comparison runs **both** revisions.
@@ -89,7 +89,7 @@ mise run lab -- profile capture --protocol positional --local retroflux.local.to
 | Does that explanation hold up? | [`--repeat-target` and `--repeat-control`](#check-whether-a-window-finding-repeats) | Rank changes, weak samples and per-event reversals. |
 | Did a code change help? | [`profile compare`](#find-a-slow-interval-then-explain-it) | Paired timings of **the same work** on two builds. |
 
-From a Retroflux checkout, use `mise run lab -- profile --help`. Replace
+From a Retroflux SDK checkout, use `mise run lab -- profile --help`. Replace
 `retroflux-lab` in the examples with `mise run lab --` if the binary isn't
 on your PATH. Each subcommand has examples under `--help`. Offline analysis
 needs no Python, core, sampling tools or original workloads.
@@ -115,7 +115,7 @@ Save this synthetic two-frame capture as `target/demo-capture.json`
 }
 ```
 
-From the Retroflux checkout, with the [build prerequisites](../README.md#quick-start):
+From the Retroflux SDK checkout, with the [build prerequisites](../README.md#quick-start):
 
 ```sh
 mise run lab -- profile report --input target/demo-capture.json \

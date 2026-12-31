@@ -11,7 +11,7 @@ use raw_window_handle::{
     DisplayHandle, HandleError, RawDisplayHandle, RawWindowHandle, WindowHandle,
 };
 use retroflux_core::Geometry;
-use retroflux_video::{Rotation, Scale};
+use retroflux_frame::{Rotation, Scale};
 
 pub type Capture = (u32, u32, Vec<u8>);
 pub(super) type RequestWindow = Box<dyn FnOnce() -> Option<NativeWindow>>;

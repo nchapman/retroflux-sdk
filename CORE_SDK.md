@@ -12,7 +12,7 @@ mise run demo
 mise exec -- cargo test --locked -p retroflux-pulse
 ```
 
-The demo runs 60 frames through the normal runtime. Pulse draws a 16×8 RGB565
+The demo runs 60 frames in the native test host. Pulse draws a 16×8 RGB565
 scan bar and generates a 480 Hz square wave at 48 kHz with opposite channels.
 Port 0's `REVERSE` control changes the bar from green to red, reverses movement
 and inverts the tone. A one-byte `.pulse` file can specify a starting column
@@ -28,7 +28,10 @@ Run `mise run sdk:graphics` on macOS or Linux with matching devices.
 
 ## Add a core
 
-1. Add a Rust library under `cores/` (already a workspace glob). Start with
+For an independent emulator repository, use [Lab's starter](docs/scaffold.md).
+To add a machine alongside Pulse in this checkout:
+
+1. Add a Rust library under `cores/`. Start with
    [Pulse's manifest](cores/pulse/Cargo.toml), changing the package name. Depend
    on `retroflux-sdk` normally and `retroflux-test-host` only for tests/examples.
 2. Implement [`Emulator`](crates/retroflux-sdk/src/lib.rs) on the machine state.
@@ -430,7 +433,8 @@ Check the [compiled export](docs/export-conformance.md) with
 `retroflux-lab conformance` and generate its RetroArch `.info` file with
 `retroflux-lab core-info`. These complement the
 [native conformance checks](docs/conformance.md); neither replaces replay
-against a reference or loading the release artifact in both frontends.
+against a reference or loading the [packaged artifact](docs/releases.md)
+in the frontends you support.
 
 The frontend must make stateful calls synchronously on one thread, without
 reentry, and keep callbacks valid through `retro_deinit`. During a full AV
@@ -471,7 +475,7 @@ foreign exceptions or aborts.
 
 Keep [the independent diagnostic core](tests/test-core) separate from this SDK
 and exporter: otherwise a shared ABI error could hide a frontend bug. See the
-[oracle procedure](docs/compatibility.md).
+[historical oracle procedure](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/compatibility.md#phase-3-retroarch-oracle).
 
 ### Export variable video geometry
 

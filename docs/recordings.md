@@ -6,52 +6,33 @@ reach a bug without playing through the game again.
 
 **Making recordings for a port?** Use the port's suite tasks or
 [Lab `suite generate`](suites.md#record-a-new-route) to create verified recordings
-automatically. The desktop library doesn't capture or play recording files.
+automatically. For neutral boot probes, see [Lab boot checks](playtest.md#split-a-library-into-playtests-and-boot-tests).
+The [original recording guide](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/recordings.md#record-replay-and-compare)
+uses a separate frontend executable, not included here.
 
 ## Record, replay and compare
 
-After `mise run build`, set `CORE` and `GAME` to a trusted libretro library
-and a game you can use. Omit `"$GAME"` for a no-content core like Pulse.
-For an existing gameplay route, skip `--record-input` and use its path
-instead of `target/route.rfr`. Set `OTHER_CORE` to a second trusted build
-for the comparison.
+After `mise run build`, set `CORE` and `OTHER_CORE` to trusted libretro
+libraries on Unix. Use the same library on both sides first to check
+repeatability. Set `GAME` to the recorded content; omit it for a no-content
+recording. With a verified recording at `target/route.rfr`:
 
 ```sh
-rf=target/debug/retroflux
 lab=target/debug/retroflux-lab
-
-# Record 900 neutral steps, without reading a keyboard or gamepad.
-"$rf" run --headless --core "$CORE" --frames 900 --record-input target/route.rfr "$GAME"
-
-# Replay without a display. Add --frames N to stop earlier.
-"$rf" run --headless --core "$CORE" --replay-input target/route.rfr "$GAME"
-
-# Feed the full recording to two builds (Unix).
 "$lab" diff --reference "$CORE" --candidate "$OTHER_CORE" \
   --replay-input target/route.rfr "$GAME"
 ```
 
-- **Starts at power-on.** Recording and replay use a fresh temporary save
-  directory, no user save RAM, RTC restore, state slots or saved preferences.
-  Your regular game progress is neither loaded nor updated. Controller types
-  stay at core defaults unless Lab pinned them with `--single-pad` or
-  [per-side assignments](playtest.md#two-controllers). The frontend applies
-  the reference layout; Lab diff applies each side's own layout automatically.
-  Check `recording info` for the layout.
-  `--set-option KEY=VALUE` is per-run in these modes;
-  repeat it on replay and use the corresponding side options for `diff`.
+- **Start at power-on.** [Lab diff](diff.md) uses fresh temporary directories.
+  Reproduce the recorded configuration with per-side options and firmware.
+  Lab applies each side's pinned controller layout automatically. Check
+  `recording info` for the layout.
 - **One step, one snapshot.** Each step stores four players' virtual joypad
   buttons and both sticks, even when a core skips a poll or doesn't submit
   video. A second poll never advances the recording.
-- **Bounded playback.** Replay stops at the last recorded step, core shutdown
-  or an earlier `--frames` cap. There's no implicit neutral tail. `diff` accepts
-  a recording *instead of* `--press` and gives both workers the same snapshots.
-  Start by [comparing a build against itself](diff.md).
-- **File safety.** Use a new output path in an existing directory. Only a
-  nonempty recording with successful core teardown is published. Quit cleanly
-  rather than killing the process. Keep recordings unchanged during
-  replay. The frontend checks the checksum and selected content, including the
-  actual member loaded from an archive, before the first step.
+- **Bounded playback.** `diff` accepts a recording *instead of* `--press`
+  and gives both workers the same snapshots. There's no neutral tail.
+  Keep the recording unchanged during replay.
 
 The recording supplies **inputs**, not guaranteed machine state. It deliberately
 contains no plugin path, ROM, firmware, option values, wall-clock time or
@@ -128,7 +109,7 @@ checksums. GitHub still treats recordings as binary files.
 
 ## Wire format
 
-Both executables use [`retroflux-recording`](../crates/retroflux-recording).
+Lab uses [`retroflux-recording`](../crates/retroflux-recording).
 The format is platform-independent. Game Boy button mapping for
 [SM83 traces](traces.md) belongs to the trace consumer.
 
