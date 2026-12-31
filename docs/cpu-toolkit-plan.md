@@ -19,8 +19,8 @@ One engineering agent owns each CPU for a round. The coordinating maintainer own
 | Agent | Repository | CPU and starting area | What it tests in the API |
 | --- | --- | --- | --- |
 | 1 | `retroflux-gb` | SM83 · `src/cpu/` | Compact families, flags, cycle-sensitive retirement |
-| 2 | `retroflux-genesis` | Z80 · `src/z80.rs`, `src/z80/` | Prefixes, indexed operands, irregular instructions |
-| 3 | `retroflux-genesis` | 68000 · `src/m68k.rs`, `src/m68k/` | Effective addresses, variable lengths, operand sizes |
+| 2 | `retroflux-md` | Z80 · `src/z80.rs`, `src/z80/` | Prefixes, indexed operands, irregular instructions |
+| 3 | `retroflux-md` | 68000 · `src/m68k.rs`, `src/m68k/` | Effective addresses, variable lengths, operand sizes |
 | 4 | `retroflux-nes` | Ricoh 2A03 · `src/cpu.rs`, `src/cpu/` | Unofficial instructions and bus-visible addressing |
 | 5 | `retroflux-snes` | 65C816 · `src/cpu/` | Variable register widths, banked addressing, mode changes |
 | 6 | `retroflux-snes` | SPC700 · `src/apu/smp.rs` and its tests | Irregular byte encodings, memory-to-memory operations |

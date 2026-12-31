@@ -68,7 +68,7 @@ def release_notes(product, body):
                     "Android ARM64 packages are libraries, not APKs. Both ARM builds receive static checks only.")
     if product == "retroflux-ng":
         instructions += "\n\n" + release_notices.NG_TERMS
-    if product == "retroflux-genesis":
+    if product in ("retroflux-md", "retroflux-genesis"):
         instructions += ("\n\n**Non-commercial use only.** No sale or commercial use. Redistribute with "
                          "complete corresponding source and notices. See `LICENSE-Genesis-Plus-GX.txt`.")
     return (body + "\n\n<!-- retroflux-packages -->\n### Downloads\n\n" + instructions +

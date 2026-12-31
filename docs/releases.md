@@ -15,17 +15,17 @@ and notices for the exact version you distribute.
 | [GBA](https://github.com/nchapman/retroflux-gba/blob/v0.3.0/README.md) | Game Boy Advance | [v0.3.0](https://github.com/nchapman/retroflux-gba/releases/tag/v0.3.0) | GPL-2.0-only. Keep the Blip Buffer attribution. |
 | [NES](https://github.com/nchapman/retroflux-nes/blob/v0.3.0/README.md) | Nintendo Entertainment System | [v0.3.0](https://github.com/nchapman/retroflux-nes/releases/tag/v0.3.0) | GPL-2.0-only. |
 | [SNES](https://github.com/nchapman/retroflux-snes/blob/v0.3.0/README.md) | Super Nintendo | [v0.3.0](https://github.com/nchapman/retroflux-snes/releases/tag/v0.3.0) | GPL-2.0-only. |
-| [Genesis](https://github.com/nchapman/retroflux-genesis/blob/v0.3.0/README.md) | Mega Drive / Genesis, Sega CD, Pico, Master System, Game Gear and SG-1000 | [v0.3.0](https://github.com/nchapman/retroflux-genesis/releases/tag/v0.3.0) | [Genesis Plus GX terms](https://github.com/nchapman/retroflux-genesis/blob/v0.3.0/LICENSE-Genesis-Plus-GX.txt). No sale or commercial use. Sega CD needs a matching regional BIOS. |
+| [MD](https://github.com/nchapman/retroflux-md/blob/v0.3.0/README.md) | Mega Drive / Genesis, Sega CD, Pico, Master System, Game Gear and SG-1000 (`retroflux_md`, still named `retroflux_genesis` in v0.3.0) | [v0.3.0](https://github.com/nchapman/retroflux-md/releases/tag/v0.3.0) | [Genesis Plus GX terms](https://github.com/nchapman/retroflux-md/blob/v0.3.0/LICENSE-Genesis-Plus-GX.txt). No sale or commercial use. Sega CD needs a matching regional BIOS. |
 | [PSX](https://github.com/nchapman/retroflux-psx/blob/v0.3.0/README.md) | PlayStation | [v0.3.0](https://github.com/nchapman/retroflux-psx/releases/tag/v0.3.0) | [GPL-2.0-or-later](https://github.com/nchapman/retroflux-psx/blob/v0.3.0/NOTICE-Beetle). Supply your own compatible US BIOS. |
 | [P8](https://github.com/nchapman/retroflux-p8/blob/v0.2.0/README.md) | PICO-8 cartridge PNGs (`retroflux_p8`, formerly `retroflux_pico`) | [v0.2.0](https://github.com/nchapman/retroflux-p8/releases/tag/v0.2.0) | MIT. Uses a fallback font. See [FAKE-08 credits](https://github.com/nchapman/retroflux-p8/blob/v0.2.0/NOTICE-FAKE-08) and [Retroflux notice](https://github.com/nchapman/retroflux-p8/blob/v0.2.0/NOTICE-Retroflux). |
 | [DC](https://github.com/nchapman/retroflux-dc/blob/v0.1.0/README.md) | Dreamcast (technical preview) | [v0.1.0](https://github.com/nchapman/retroflux-dc/releases/tag/v0.1.0) | GPL-2.0-only. Standalone CHD and compatible graphics driver required for games. |
 | [NG](https://github.com/nchapman/retroflux-ng/blob/v0.1.0/README.md) | Neo Geo MVS (technical preview) | [v0.1.0](https://github.com/nchapman/retroflux-ng/releases/tag/v0.1.0) | [FBNeo](https://github.com/nchapman/retroflux-ng/blob/v0.1.0/LICENSE-FBNeo) and Genesis Plus GX terms. Noncommercial only. Supply a non-merged game ZIP and `neogeo.zip`. |
 
 Back up saves before upgrading. PSX v0.3.0 can't load v0.2.1 snapshots;
-keep your memory cards. For older NES and Genesis states, check the linked
+keep your memory cards. For older NES and MD states, check the linked
 core instructions for audio settings before loading a game.
 
-When redistributing Genesis or NG, include complete source for the modified work
+When redistributing MD or NG, include complete source for the modified work
 and its components (subject to the system exception). Preserve the notices,
 including Musashi, Z80 and Blip Buffer.
 

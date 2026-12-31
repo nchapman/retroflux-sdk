@@ -19,7 +19,7 @@ from package_core import ANDROID_RUSTFLAGS
 
 
 PRODUCTS = ("retroflux-nes", "retroflux-snes", "retroflux-gb", "retroflux-gba", "retroflux-psx",
-            "retroflux-genesis", "retroflux-p8", "retroflux-pico", "retroflux-dc", "retroflux-ng")
+            "retroflux-md", "retroflux-genesis", "retroflux-p8", "retroflux-pico", "retroflux-dc", "retroflux-ng")
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 # Existing core tags pin the pre-split repository. Never mix the two in one build.
 SDK_PIN = re.compile(r"git\+https://github\.com/nchapman/retroflux(?:-sdk)?\.git\?rev=([a-f0-9]{40})#\1")

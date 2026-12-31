@@ -93,8 +93,8 @@ mod tests {
     #[test]
     fn match_module_boundaries_not_generic_arguments_or_substrings() {
         for symbol in [
-            "<native_retroflux_genesis::sound::blip::Blip>::add",
-            "native_retroflux_genesis::ym2612::step",
+            "<native_retroflux_md::sound::blip::Blip>::add",
+            "native_retroflux_md::ym2612::step",
             "native_retroflux_gba::gba::audio::mix",
             "retroflux_gb::apu::run",
             "native_retroflux_psx::spu::clock",

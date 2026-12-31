@@ -38,7 +38,7 @@ reviewed; don't check them into Git.
 ## Build the same machine twice
 
 The [matrix](../tools/cpu_gate/matrix.toml) names trusted Git snapshots of
-`../retroflux-{gb,gba,genesis,nes,snes,psx,dc,ng}`. Make sure those commits and
+`../retroflux-{gb,gba,md,nes,snes,psx,dc,ng}`. Make sure those commits and
 locked dependencies are available locally. Some development pins are not
 published. Provision the trusted Git and Cargo caches first; comparison builds
 run offline. Use the same target and flags as the normal release build.

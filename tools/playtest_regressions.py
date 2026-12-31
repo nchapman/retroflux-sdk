@@ -191,19 +191,19 @@ def restore(source, output, library, reference, jobs, firmware=()):
 
 
 # Candidate settings are deliberately separate from the approved reference pins.
-_USA = 'retroflux_genesis_region=usa'
+_USA = 'retroflux_md_region=usa'
 CANDIDATE_OPTIONS = {
     'nes': ('retroflux_nes_audio=reference',),
     'ng': ('retroflux_ng_clock=verification',),
     'psx': ('retroflux_psx_cpu=interpreter',),
     'dc': ('retroflux_dc_cpu=interpreter',),
     'snes': (), 'gb': (), 'gbc': (), 'gba': (),
-    'segapico': ('retroflux_genesis_system=pico', 'retroflux_genesis_audio_filter=disabled'),
-    'genesis': (_USA, 'retroflux_genesis_audio_filter=disabled'),
-    'segacd': (_USA, 'retroflux_genesis_audio_filter=disabled'),
-    'sms': (_USA, 'retroflux_genesis_sms_fm=disabled'),
-    'gg': (_USA, 'retroflux_genesis_system=gg'),
-    'sg1000': (_USA, 'retroflux_genesis_system=sg-1000', 'retroflux_genesis_sms_fm=disabled'),
+    'segapico': ('retroflux_md_system=pico', 'retroflux_md_audio_filter=disabled'),
+    'genesis': (_USA, 'retroflux_md_audio_filter=disabled'),
+    'segacd': (_USA, 'retroflux_md_audio_filter=disabled'),
+    'sms': (_USA, 'retroflux_md_sms_fm=disabled'),
+    'gg': (_USA, 'retroflux_md_system=gg'),
+    'sg1000': (_USA, 'retroflux_md_system=sg-1000', 'retroflux_md_sms_fm=disabled'),
 }
 
 
@@ -216,7 +216,7 @@ def boot_groups(system, plan):
     for ext, model in (('.gg', 'gg'), ('.sms', 'gg-sms')):
         cases = [r for r in plan['cases'] if r['content'].removesuffix('.zst').endswith(ext)]
         if cases:
-            groups.append(('boot-' + model, (_USA, 'retroflux_genesis_system=' + model), dict(plan, cases=cases)))
+            groups.append(('boot-' + model, (_USA, 'retroflux_md_system=' + model), dict(plan, cases=cases)))
     if sum(len(p['cases']) for _, _, p in groups) != len(plan['cases']):
         raise ValueError('unexpected Game Gear cartridge extension')
     return groups

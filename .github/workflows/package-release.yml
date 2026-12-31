@@ -32,7 +32,10 @@ env:
   PRODUCT: >-
     ${{ github.event.repository.name == 'retroflux-p8' &&
         (inputs.tag == 'v0.1.0' || inputs.tag == 'v0.1.1') &&
-        'retroflux-pico' || github.event.repository.name }}
+        'retroflux-pico' ||
+        github.event.repository.name == 'retroflux-md' &&
+        (inputs.tag == 'v0.2.0' || inputs.tag == 'v0.2.1' || inputs.tag == 'v0.3.0') &&
+        'retroflux-genesis' || github.event.repository.name }}
   TAG: ${{ inputs.tag }}
   PGO: ${{ inputs.pgo }}
 

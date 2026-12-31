@@ -7,7 +7,7 @@ and expected output have not changed.
 | Port option | Playback default | Compatibility / old snapshots |
 |---|---|---|
 | `retroflux_nes_audio` | `bandlimited` | `reference` |
-| `retroflux_genesis_audio_filter` | `low-pass` | `disabled` |
+| `retroflux_md_audio_filter` | `low-pass` | `disabled` |
 
 These are **startup choices**. Reload after changing them and restore
 snapshots with the setting used to create them. Explicit frontend choices

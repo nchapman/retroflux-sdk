@@ -11,9 +11,9 @@ revision = "b3cf7e15123f2aa2256f157b4a03733706a42125"
 samples = ["gba"]
 cpus = ["ARM7TDMI"]
 
-[genesis]
+[md]
 probes = ["z80-prefix", "m68k-ea"]
-revision = "ece3046a5cf79cef0fa2af47bbf40c1d4431ed5e"
+revision = "f7c3891d7578427ebaf8e8c380691c2347de0abc"
 samples = ["sms", "gg", "genesis"]
 cpus = ["Z80", "68000"]
 

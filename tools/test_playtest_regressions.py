@@ -55,7 +55,7 @@ class RegressionTests(unittest.TestCase):
         for system, firmware, options in [
             ('psx', {'scph5501.bin'}, ('retroflux_psx_cpu=interpreter',)),
             ('dc', set(), ('retroflux_dc_cpu=interpreter',)),
-            ('segacd', {'bios_CD_U.bin'}, ('retroflux_genesis_region=usa', 'retroflux_genesis_audio_filter=disabled')),
+            ('segacd', {'bios_CD_U.bin'}, ('retroflux_md_region=usa', 'retroflux_md_audio_filter=disabled')),
         ]:
             with self.subTest(system=system):
                 source = ROOT / 'regressions' / system
@@ -111,7 +111,7 @@ class RegressionTests(unittest.TestCase):
         args = run.call_args.args[0]
         self.assertEqual(args[1:3], ['boot', 'check'])
         self.assertEqual(args[args.index('--firmware') + 1], 'example.bin=file')
-        self.assertIn('retroflux_genesis_system=pico', args)
+        self.assertIn('retroflux_md_system=pico', args)
         self.assertEqual(list(reports), ['boot'])
 
     def test_split_requires_the_same_firmware_for_boot_and_gameplay(self):
@@ -127,8 +127,8 @@ class RegressionTests(unittest.TestCase):
         sms = dict(id='compat', content='roms/two.sms')
         plan = dict(cases=[gg, sms], frames=600, reference_options=['region=usa'])
         normal, compat = regressions.boot_groups('gg', plan)
-        self.assertIn('retroflux_genesis_system=gg', normal[1])
-        self.assertIn('retroflux_genesis_system=gg-sms', compat[1])
+        self.assertIn('retroflux_md_system=gg', normal[1])
+        self.assertIn('retroflux_md_system=gg-sms', compat[1])
         self.assertEqual(normal[2], dict(plan, cases=[gg]))
         self.assertEqual(compat[2], dict(plan, cases=[sms]))
         self.assertEqual(plan['cases'], [gg, sms])

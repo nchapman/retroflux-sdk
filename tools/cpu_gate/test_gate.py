@@ -18,7 +18,7 @@ from .test_build import commit, write
 
 class GateTests(unittest.TestCase):
     def test_matrix_requires_cpu_work_even_on_boards_with_bar_fixtures(self):
-        self.assertEqual(set(MATRIX), {'gb', 'gba', 'genesis', 'nes', 'snes', 'psx', 'dc', 'ng'})
+        self.assertEqual(set(MATRIX), {'gb', 'gba', 'md', 'nes', 'snes', 'psx', 'dc', 'ng'})
         self.assertEqual(MATRIX['dc']['probes'], ['dc/sh4', 'dc/arm7'])
         self.assertEqual(MATRIX['ng']['probes'], ['ng/m68k-z80'])
         cpus = [cpu for row in MATRIX.values() for cpu in row['cpus']]
@@ -38,7 +38,7 @@ class GateTests(unittest.TestCase):
         self.assertEqual(parse_args(['bench']).base, 'HEAD')
 
     def test_only_native_workload_guests_accept_timing_samples(self):
-        for guest in ('gb', 'gba', 'genesis', 'nes', 'snes'):
+        for guest in ('gb', 'gba', 'md', 'nes', 'snes'):
             args = parse_args(['bench', '--guest', guest, '--workload', 'file'])
             self.assertEqual(args.workload, Path('file'))
         for guest in ('psx', 'dc', 'ng'):
@@ -47,20 +47,20 @@ class GateTests(unittest.TestCase):
 
     def test_native_samples_select_only_supported_suites_before_lab_export(self):
         # Exporting the full acceptance group would include Sega CD firmware.
-        region = 'retroflux_genesis_region=usa'
-        options = {'sms': [region, 'retroflux_genesis_sms_fm=disabled'], 'gg': [region],
-                   'genesis': [region, 'retroflux_genesis_audio_filter=disabled']}
+        region = 'retroflux_md_region=usa'
+        options = {'sms': [region, 'retroflux_md_sms_fm=disabled'], 'gg': [region],
+                   'genesis': [region, 'retroflux_md_audio_filter=disabled']}
 
         def lab(argv, **kwargs):
             self.assertEqual(argv[:4], ['lab', 'suite', 'workload', '--suite'])
             name = argv[4]
             rows = [dict(suite=name, id=x, frames=10, candidate_options=options[name])
                     for x in ['first', 'second']]
-            return json.dumps(dict(schema='retroflux.workload.v1', project='retroflux-genesis',
+            return json.dumps(dict(schema='retroflux.workload.v1', project='retroflux-md',
                                    cases=rows)).encode()
 
         with patch('subprocess.check_output', side_effect=lab):
-            data = sample(Path('.'), MATRIX['genesis']['samples'], 'lab')
+            data = sample(Path('.'), MATRIX['md']['samples'], 'lab')
         self.assertEqual([(row['suite'], row['id'], row['candidate_options'])
                           for row in json.loads(data)['cases']],
                          [(name, 'first', choices) for name, choices in options.items()])
