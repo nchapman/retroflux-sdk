@@ -332,7 +332,7 @@ unsafe extern "C" fn destroy() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan device; serialize with flock /tmp/retroflux-gpu.lock"]
+#[ignore = "requires a Vulkan device; on Linux run mise run sdk:graphics:mesa"]
 fn vulkan_negotiation_and_gpu_round_trip() {
     let mut backend = Vulkan::new().unwrap();
     let mut table = ptr::null::<Interface>();

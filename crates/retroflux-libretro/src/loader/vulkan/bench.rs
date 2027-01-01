@@ -13,7 +13,7 @@ thread_local! {
 }
 
 #[test]
-#[ignore = "requires Vulkan external FDs; run mise run vulkan:bench"]
+#[ignore = "requires Vulkan external FDs; run in release with --ignored --nocapture"]
 fn benchmark_vulkan_transfer() {
     let output = output();
     for (width, height) in [(640, 480), (1280, 960), (1920, 1080), (3840, 2160)] {

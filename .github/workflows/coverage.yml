@@ -12,7 +12,7 @@ env:
 
 jobs:
   loader:
-    name: Linux loader and frame tests (no device)
+    name: Linux loader, frame and headless Mesa graphics
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -27,8 +27,14 @@ jobs:
         with:
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked -p retroflux-libretro --features gpu,gles --lib
+      - run: mise run sdk:graphics:check
+      - run: cargo test --locked -p retroflux-libretro --features gpu,gl,gles,vulkan --lib
       - run: cargo test --locked -p retroflux-frame --all-features
+      - name: Install Mesa software drivers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri libgles2 libvulkan1 mesa-vulkan-drivers
+      - run: mise run sdk:graphics:mesa
 
   routine:
     name: Routine production lines (macOS ARM64)

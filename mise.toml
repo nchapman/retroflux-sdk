@@ -60,6 +60,17 @@ run = "python3 -B -m tools.cpu_gate bench"
 description = "Check all repinned guests and replay explicitly authorized frozen inputs"
 run = "python3 -B -m tools.cpu_gate verify"
 
+[tasks."sdk:graphics:check"]
+description = "Exercise GL, GLES and Vulkan adapters and mock export frontends without a GPU"
+run = [
+    "cargo test --locked -p retroflux-graphics --features gl,gles,vulkan",
+    "cargo test --locked -p retroflux-libretro-export --features gl,gles,vulkan --lib --test hardware --test gles",
+]
+
+[tasks."sdk:graphics:mesa"]
+description = "Check headless Linux graphics and software-device policy using Mesa and lavapipe"
+run = "sh tools/sdk-mesa.sh"
+
 [tasks."sdk:graphics"]
 description = "Compare software, direct and exported Pulse on GL Core (macOS/Linux) and GLES and Vulkan (Linux Wayland)"
 run = '''
@@ -76,7 +87,12 @@ cargo test --release --locked -p retroflux-gpu --lib -- --ignored --test-threads
 cargo build --release --locked -p retroflux-pulse-libretro --features "$apis"
 cargo test --release --locked -p retroflux-pulse-libretro --features "$apis" --test graphics -- --ignored --nocapture --test-threads=1
 if test "$(uname -s)" = Linux; then
-    cargo test --release --locked -p retroflux-libretro --features vulkan --lib discarded_resize -- --ignored --nocapture
+    # Real Wayland presentation and external-FD transfers require matching
+    # hardware drivers. The two software-policy fixtures run in sdk:graphics:mesa.
+    cargo test --release --locked -p retroflux-libretro --features gl,gles,vulkan,gpu --lib -- \
+        --ignored --test-threads=1 --nocapture \
+        --skip auto_prefers_available_gles --skip software_devices_are_opt_in \
+        --skip benchmark_vulkan_transfer --skip bench_copy_xrgb
     sh tools/sdk-gles.sh
 else
     cargo test --release --locked -p retroflux-libretro --features gl,gpu --lib -- --ignored display_lease_survives_resize metal_preserves_gl_
@@ -134,11 +150,10 @@ run = [
     { task = "test" },
     "cargo test --locked -p retroflux-cpu --features record",
     "cargo test --locked -p retroflux-libretro-export --features oracle --test export",
-    "cargo test --locked -p retroflux-libretro-export --features gles --test gles",
-    "cargo test --locked -p retroflux-graphics --features gl,gles",
+    { task = "sdk:graphics:check" },
     "cargo test --locked -p retroflux-pulse --features gles",
     "cargo test --locked -p retroflux-frame --all-features",
-    "cargo test --locked -p retroflux-libretro --features gpu,gles --lib",
+    "cargo test --locked -p retroflux-libretro --features gpu,gl,gles,vulkan --lib",
 ]
 
 [tasks."package:core"]

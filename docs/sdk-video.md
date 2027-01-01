@@ -464,9 +464,14 @@ Use the [pinned Vulkan ABI and independent probes](https://github.com/nchapman/r
 ## Implementation and release gates
 
 - `mise run check` includes [device-free lifecycle tests](../crates/retroflux-sdk/tests/graphics.rs).
-  Run `mise exec -- cargo test --locked -p retroflux-libretro-export --features gl,vulkan`
-  for callback order, failed initialization, reentry, wrong-thread access,
-  Vulkan sync masks and image descriptor lifetimes.
+  Its `mise run sdk:graphics:check` subset runs GL, GLES and Vulkan adapter
+  and exporter tests, including callback order, failed initialization,
+  reentry, wrong-thread access, device negotiation, Vulkan sync masks and
+  image descriptor lifetimes. CI also runs these in the coverage build.
+- On Linux, `mise run sdk:graphics:mesa` runs the [headless CI checks](../tools/sdk-mesa.sh)
+  with Mesa software drivers and the lavapipe ICD. It checks software-device
+  policy, offscreen rendering and mixed-backend Pulse parity. It does not
+  exercise Wayland presentation or external-memory transfer.
 - `mise run sdk:graphics` builds this checkout's release Pulse library and
   [compares 20 frames](../cores/pulse-libretro/tests/graphics.rs) per API:
   software, native device and compiled export in Retroflux. It compares
@@ -474,7 +479,9 @@ Use the [pinned Vulkan ABI and independent probes](https://github.com/nchapman/r
   restore. On the first work visit after invalidation Pulse also verifies
   a four-byte GPU readback before drawing (GL buffer copy or Vulkan fill,
   barrier and fence). This probe is separate from display transport.
-  Use a trusted build and matching devices. A missing device is not a pass.
+  On Linux this also tests native composition, Wayland resize and duplicate
+  retirement, and GL/Vulkan sharing. Use a trusted build and matching devices
+  with external-FD support. A missing device is not a pass.
 - On Linux Mesa/Wayland, `mise run sdk:graphics:gles` runs the
   [GLES subset](../tools/sdk-gles.sh) of `sdk:graphics`. It builds separate
   Pulse exports (`gles`, `gles30`, `gles31`, `gles32`), checks actual versions

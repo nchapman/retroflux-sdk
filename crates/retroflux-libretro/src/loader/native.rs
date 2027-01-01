@@ -341,7 +341,7 @@ unsafe impl WaylandWindow for winit::window::Window {
 }
 
 #[test]
-#[ignore = "requires desktop GL and Vulkan on Wayland; run mise run hardware:check"]
+#[ignore = "requires desktop GL and Vulkan on Wayland; run mise run sdk:graphics"]
 fn native_wayland_negotiation_resize_and_duplicate_retirement() {
     use winit::event_loop::EventLoop;
     use winit::platform::wayland::EventLoopBuilderExtWayland;
