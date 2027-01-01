@@ -67,6 +67,11 @@ replay_memory = ["system", "vram"]
 replay_length = 60
 ```
 
+The optional `[release]` table accepts `exclude_targets` as an array of
+strings, for example `exclude_targets = ["linux-armv7"]`. Lab checks the
+field and its type but doesn't use it. See [releases](releases.md) for
+supported targets and exclusion rules.
+
 **Ignore `retroflux.local.toml` and the private workspace.** Only an explicit
 `--local FILE` authorizes native libraries. Lab never automatically reads a
 local file from a checkout. Review the project, paths and actual binaries

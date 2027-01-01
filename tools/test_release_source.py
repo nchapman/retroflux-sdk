@@ -100,6 +100,12 @@ class SourceTests(unittest.TestCase):
             with self.subTest(product=product), self.assertRaisesRegex(ValueError, "private"):
                 recipe.build(self.src, self.out, product, "1.2.3")
 
+    def test_release_config_cannot_be_aliased_on_another_build_host(self):
+        self.write("Retroflux.toml", '[release]\nexclude_targets=["linux-armv7"]')
+        self.tag()
+        with self.assertRaisesRegex(ValueError, "canonical retroflux.toml"):
+            recipe.build(self.src, self.out, "retroflux-psx", "1.2.3")
+
     def test_tracked_compressed_games_fail(self):
         self.write("Game.nes.zst", "private")
         self.tag()
@@ -187,6 +193,18 @@ class SourceTests(unittest.TestCase):
     def test_sdk_pgo_tests_pass_source_privacy_check(self):
         self.write("tools/test_pgo.py", Path(__file__).with_name("test_pgo.py").read_text(encoding="utf-8"))
         recipe.pack(self.src, self.out / "sdk.tar.gz", self.out / "checkout")
+
+    def test_excluded_targets_do_not_supply_pgo_or_rebuild_commands(self):
+        self.write("retroflux.toml", '[release]\nexclude_targets=["linux-armv7","android-arm64","macos-arm64"]')
+        self.write("libretro/pgo-armv7.txt.gz", "profile")
+        with self.assertRaisesRegex(ValueError, "no play profile"):
+            recipe.add_instructions(self.src, "retroflux-dc", use_pgo=True)
+        self.write("libretro/pgo-aarch64.txt.gz", "profile")
+        recipe.add_instructions(self.src, "retroflux-dc", use_pgo=True)
+        text = (self.src / "REBUILD.txt").read_text()
+        self.assertIn("aarch64-unknown-linux-gnu", text)
+        for value in ("MIYOO_SDK", "android", "apple-darwin"):
+            self.assertNotIn(value, text)
 
     def test_opt_in_requires_a_profile(self):
         with self.assertRaisesRegex(ValueError, "no play profile"):

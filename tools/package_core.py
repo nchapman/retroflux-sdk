@@ -13,6 +13,7 @@ from pathlib import Path
 TARGETS = {
     "windows-x86_64": ".dll",
     "linux-x86_64": ".so",
+    "linux-arm64": ".so",
     "linux-armv7": ".so",
     "macos-arm64": ".dylib",
     "android-arm64": "_android.so",
@@ -112,7 +113,7 @@ def check_library(data, target):
                  and data[16:20] == bytes((3, 0, 40, 0))  # ELF32 ET_DYN, EM_ARM
                  and flags & 0xff000600 == 0x05000400)  # EABI5, hard-float only
     else:
-        machine = 183 if target == "android-arm64" else 62
+        machine = 183 if target in ("linux-arm64", "android-arm64") else 62
         valid = (len(data) >= 64 and data.startswith(b"\x7fELF\x02\x01\x01")
                  and data[16:20] == bytes((3, 0, machine, 0)))  # ELF64 ET_DYN
     if not valid:

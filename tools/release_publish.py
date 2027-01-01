@@ -6,12 +6,38 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tarfile
 import tempfile
 import zipfile
 
 import release_notices
+import release_targets
 from release_source import PRODUCTS
 from package_core import NUMBER, TARGETS, digest, regular, sums
+
+
+def archived_targets(path, stem, revision):
+    # A missing ZIP must never be interpreted as an opt-out. Only the
+    # corresponding source archive can narrow the expected set.
+    regular(path)
+    commit = f"{stem}/REVISION"
+    config = f"{stem}/{release_targets.CONFIG}"
+    limits = {commit: 42, config: release_targets.MAX_CONFIG_BYTES}
+    metadata = {}
+    with tarfile.open(path, "r|gz") as archive:
+        for member in archive:
+            if member.name not in limits:
+                continue
+            if not member.isfile() or member.name in metadata:
+                raise ValueError(f"expected one regular file for {member.name}")
+            if member.size > limits[member.name]:
+                raise ValueError(f"oversized source metadata: {member.name}")
+            metadata[member.name] = archive.extractfile(member).read()
+    if commit not in metadata:
+        raise ValueError("source archive missing REVISION")
+    if metadata[commit].strip() != revision.encode():
+        raise ValueError("source archive has the wrong commit")
+    return release_targets.parse(metadata.get(config, b""))
 
 
 def verify(folder, product, tag, revision):
@@ -21,7 +47,8 @@ def verify(folder, product, tag, revision):
         raise ValueError("invalid release identity")
     stem = f"{product}-{tag[1:]}"
     source = f"{stem}-source-vendored.tar.gz"
-    expected = {source} | {f"{stem}-{target}.zip" for target in TARGETS}
+    targets = archived_targets(folder / source, stem, revision)
+    expected = {source} | {f"{stem}-{target}.zip" for target in targets.values()}
     actual = {p.name for p in folder.iterdir()} - {"SHA256SUMS"}
     if actual != expected:
         raise ValueError(f"unexpected or missing artifacts: {sorted(actual ^ expected)}")
@@ -59,13 +86,18 @@ def missing_assets(hashes, assets):
     return sorted(missing)
 
 
-def release_notes(product, body):
+def release_notes(product, body, targets=TARGETS):
     body = body.replace("Source release only. [Build instructions]", "[Build instructions]").strip()
     if "<!-- retroflux-packages -->" in body:
         return body
     instructions = ("Download the ZIP for your platform. It includes a libretro core and its `.info` file. "
-                    "Linux ARM 32-bit (linux-armv7) targets ARMv7 hard-float devices such as the Miyoo Mini, not x86. "
-                    "Android ARM64 packages are libraries, not APKs. Both ARM builds receive static checks only.")
+                    "Use a matching libretro frontend.")
+    if "linux-arm64" in targets:
+        instructions += " Linux ARM64 (linux-arm64) requires AArch64 Linux with glibc 2.28 or newer."
+    if "linux-armv7" in targets:
+        instructions += " Linux ARM 32-bit (linux-armv7) targets ARMv7 hard-float devices such as the Miyoo Mini. Static checks only."
+    if "android-arm64" in targets:
+        instructions += " Android ARM64 packages are libraries, not APKs. Static checks only."
     if product == "retroflux-ng":
         instructions += "\n\n" + release_notices.NG_TERMS
     if product in ("retroflux-md", "retroflux-genesis"):
@@ -93,8 +125,15 @@ def publish(folder, product, tag, revision, source, hashes):
         if remote != revision:
             raise ValueError("tag moved during the build")
 
+    packages = {f"{product}-{tag[1:]}-{name}.zip": name for name in TARGETS}
+    excluded = packages.keys() - hashes.keys()
+
     def release():
-        return json.loads(gh("release", "view", tag, "-R", repo, "--json", "assets,body,isDraft"))
+        result = json.loads(gh("release", "view", tag, "-R", repo, "--json", "assets,body,isDraft"))
+        for asset in result["assets"]:
+            if asset["name"] in excluded:
+                raise ValueError(f"release contains excluded package: {asset['name']}")
+        return result
 
     check_tag()
     existing = gh("api", "--paginate", f"repos/{repo}/releases", "--jq", ".[].tag_name")
@@ -119,7 +158,8 @@ def publish(folder, product, tag, revision, source, hashes):
     updated = release()
     if missing_assets(hashes, updated["assets"]):
         raise ValueError("release upload incomplete")
-    notes = release_notes(product, updated["body"])
+    targets = {packages[file] for file in packages.keys() & hashes.keys()}
+    notes = release_notes(product, updated["body"], targets)
     if updated["isDraft"] or notes.strip() != updated["body"].strip():
         gh("release", "edit", tag, "-R", repo, "--verify-tag", "--draft=false",
            "--notes-file", "-", input=notes)

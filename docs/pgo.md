@@ -135,9 +135,10 @@ profile recorded for that target or architecture; the shared threshold
 elsewhere is 75%.
 
 Opted-in releases enforce the match threshold once per profile in use.
-After resolving overrides, the first target using each file checks it, in
-this order: Linux x86-64, macOS ARM64, Windows x86-64, Android ARM64, Linux
-ARMv7. Other consumers still require 90% nameable work but only report the
+After [platform exclusions](releases.md#release-platforms) and profile
+overrides, the first target using each file checks it, in this order:
+Linux x86-64, macOS ARM64, Windows x86-64, Android ARM64, Linux ARM64,
+Linux ARMv7. Other consumers still require 90% nameable work but only report the
 match percentage. For example, if Linux and Windows share `pgo-x86_64.txt.gz`,
 Linux checks it. If Linux has an exact-target override, Windows checks the
 architecture profile instead. The build log names the selected file and

@@ -15,7 +15,8 @@ import tomllib
 
 import pgo
 import release_notices
-from build_binaries import ANDROID, ARMV7, HOSTS
+import release_targets
+from build_binaries import ANDROID, ARMV7, HOSTS, LINUX_ARM64
 from package_core import ANDROID_RUSTFLAGS
 
 
@@ -68,6 +69,8 @@ def export(source, root, version, product, use_pgo=False):
             validate_profile_names(tar.getnames())
         for item in tar:
             path = Path(item.name.lower())
+            if item.name.casefold().rstrip(" .") == release_targets.CONFIG and item.name != release_targets.CONFIG:
+                raise ValueError("expected canonical retroflux.toml spelling")
             if product in ("retroflux-dc", "retroflux-ng") and (
                     path.parts[0] in {"private", "cores", ".pi"} or path.name in {"lock.json", "review.json"}
                     or path.suffix in {".dylib", ".dll", ".so", ".gdi", ".cdi", ".vmu", ".vms", ".raw", ".nv", ".nvram", ".fs"}):
@@ -201,7 +204,7 @@ def vendor(root, product, version):
     notices(root, packages)
 
 
-def rebuild(product, profiled=False):
+def rebuild(product, profiled=False, targets=release_targets.PLATFORMS):
     intro = """From this directory with Rust 1.99.0 and a native C/C++ toolchain installed.
 Use a clean Cargo environment. No network or Git checkout is needed.
 The public commit is in REVISION; see notices/DEPENDENCIES.txt and vendor/ for terms.
@@ -218,10 +221,14 @@ Profiled builds need `rustup component add llvm-tools`. Targets without a matchi
 profile use the ordinary release build.
 
 """
-    return intro + f"""Desktop:
-{build}
-
-Linux ARM 32-bit ARMv7 hard-float (Rust armv7-unknown-linux-gnueabihf, Clang, LLD, llvm-ar):
+    for triple in targets:
+        if triple in HOSTS:
+            intro += f"{targets[triple]} (native {triple} host):\n"
+            if triple == LINUX_ARM64:
+                intro += "Use the glibc 2.28 build environment described in the SDK release guide.\n"
+            intro += f"{build} --target {triple}\n\n"
+    if ARMV7 in targets:
+        intro += f"""Linux ARM 32-bit ARMv7 hard-float (Rust armv7-unknown-linux-gnueabihf, Clang, LLD, llvm-ar):
 Set MIYOO_SDK to the absolute path of the extracted LessUI Miyoo Mini SDK
 (run sh .github/miyoo-sdk.sh in the Retroflux SDK packaging revision).
 sysroot="$MIYOO_SDK/arm-linux-gnueabihf/libc"
@@ -231,7 +238,9 @@ export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=clang
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-Ctarget-cpu=cortex-a7 -Cstrip=symbols -Clink-arg=--target=arm-linux-gnueabihf -Clink-arg=--sysroot=$sysroot -Clink-arg=--gcc-toolchain=$MIYOO_SDK -Clink-arg=-fuse-ld=lld"
 {build} --target armv7-unknown-linux-gnueabihf
 
-Android ARM64 (Linux x86-64, Android NDK, Rust aarch64-linux-android target preinstalled):
+"""
+    if ANDROID in targets:
+        intro += f"""Android ARM64 (Linux x86-64, Android NDK, Rust aarch64-linux-android target preinstalled):
 tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export CC_aarch64_linux_android="$tools/aarch64-linux-android24-clang"
 export AR_aarch64_linux_android="$tools/llvm-ar"
@@ -239,23 +248,25 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="{ANDROID_RUSTFLAGS}"
 {build} --target aarch64-linux-android
 """
+    return intro
 
 
-def pgo_enabled(root, use_pgo):
+def pgo_enabled(root, use_pgo, targets):
     if not use_pgo:
         return False
-    if not pgo.profiled(root, (*HOSTS, ANDROID, ARMV7)):
+    if not pgo.profiled(root, targets):
         raise ValueError("--pgo requested but no play profile in libretro/ matches a release target")
     return True
 
 
 def add_instructions(root, product, use_pgo=False):
-    profiled = pgo_enabled(root, use_pgo)
+    targets = release_targets.selected(root)
+    profiled = pgo_enabled(root, use_pgo, targets)
     if profiled:
         (root / "pgo").mkdir()
         for tool in ("pgo.py", "rust_symbols.py"):
             (root / "pgo" / tool).write_bytes(Path(__file__).with_name(tool).read_bytes())
-    (root / "REBUILD.txt").write_text(rebuild(product, profiled), encoding="utf-8")
+    (root / "REBUILD.txt").write_text(rebuild(product, profiled, targets), encoding="utf-8")
 
 
 def pack(root, archive, source):
@@ -300,6 +311,8 @@ def build(source, output, product, version, use_pgo=False):
         root = Path(tmp).resolve() / name
         root.mkdir()
         export(source, root, version, product, use_pgo)
+        if release_targets.selected(source) != release_targets.selected(root):
+            raise ValueError("archived release targets do not match the tag")
         required = release_notices.required(root, product)
         if not all((root / file).read_bytes().strip() for file in required):
             raise ValueError("missing product notice")

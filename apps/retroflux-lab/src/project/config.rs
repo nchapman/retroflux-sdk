@@ -19,6 +19,8 @@ pub struct Project {
     pub root: PathBuf,
     pub project: Settings,
     pub reference: Option<Reference>,
+    #[serde(default, rename = "release")]
+    _release: BTreeMap<ReleaseKey, Vec<String>>,
     #[serde(default)]
     pub transitions: Transitions,
     #[serde(default)]
@@ -40,6 +42,14 @@ pub struct Settings {
 
 fn default_workspace() -> PathBuf {
     ".retroflux".into()
+}
+
+// A map requires a TOML table (Serde structs also accept positional arrays).
+// Release tooling validates target names and combinations, not Lab.
+#[derive(Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "snake_case")]
+enum ReleaseKey {
+    ExcludeTargets,
 }
 
 #[derive(Debug, Deserialize)]
@@ -545,6 +555,27 @@ pins = "routes.sha256"
         assert_eq!(project.project.workspace, Path::new(".retroflux"));
         assert!(project.suites.is_empty() && project.modes.is_empty());
         assert!(project.candidate().is_err() && project.reference().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn release_exclusions_only_require_a_string_array_in_lab() -> AppResult<()> {
+        let dir = tempdir()?;
+        load(dir.path(), "[release]\nexclude_targets=['linux-armv7']")?;
+        load(dir.path(), "[release]")?;
+        load(
+            dir.path(),
+            "[release]\nexclude_targets=['future', 'future']",
+        )?;
+        assert!(toml::from_str::<Project>(&format!("release = []\n{SCAFFOLD}")).is_err());
+        for bad in [
+            "[release]\nexclude_target=['linux-armv7']",
+            "[release]\nexclude_targets='linux-armv7'",
+            "[release]\nexclude_targets=['linux-armv7', 1]",
+            "[release]\nexclude_targets=[]\nextra=true",
+        ] {
+            assert!(load(dir.path(), bad).is_err(), "accepted {bad}");
+        }
         Ok(())
     }
 

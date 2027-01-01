@@ -55,6 +55,52 @@ Don't bump snapshot formats for packaging changes.
    and archives. Prepare versioned archives, checksums and release notes;
    require explicit approval before pushing, tagging or publishing.
 
+### Release platforms
+
+New recipes build all six [platforms](core-packaging.md#create-the-zip)
+unless the core opts out. For example, to omit the 32-bit Miyoo package
+from a Dreamcast release, add this to the **tagged** `retroflux.toml`:
+
+```toml
+[release]
+exclude_targets = ["linux-armv7"]
+```
+
+Use package names, not Rust triples. Missing configuration or an empty list
+keeps every platform. Unknown names, duplicates and excluding all platforms
+are errors. Update the pinned Lab **before** adding this table: older Labs
+reject unknown project fields. The release workflow and its `recipe` must
+also point to a revision that supports these settings. Rehearse the new
+matrix before advertising new downloads in the player's catalog.
+
+Only enabled packages count for PGO checks, rebuild instructions and
+publication. Verification uses the archived configuration, not the set of
+ZIPs that arrived. Android and ARMv7 require the Linux x86-64 runner for
+cross-compilation. If either is enabled but `linux-x86_64` is excluded,
+the runner still builds a private, unprofiled native probe for ABI metadata;
+it doesn't ship that library. Excluding ARMv7 skips the Miyoo SDK entirely.
+
+`linux-arm64` is native GNU/Linux (`aarch64-unknown-linux-gnu`), not Android.
+The [ARM64 build script](../.github/linux-arm64-build.sh) runs the pinned Rust
+toolchain in a digest-pinned manylinux 2.28 environment on an ARM64 runner.
+It builds offline, checks the ELF architecture, glibc imports and library
+search paths, then loads the core for ABI checks and the usual ROM-free smoke
+test (ABI only for PSX). This doesn't prove performance or hardware support.
+For a local rebuild on ARM64 Linux with Docker, first provision that image,
+Rust 1.99.0 and, for profiled builds, `llvm-tools`. From the SDK checkout run:
+
+```sh
+mkdir dist
+sh .github/linux-arm64-build.sh "$(rustc +1.99.0 --print sysroot)" \
+  "$PWD/retroflux-nes-0.3.0" "$PWD/dist" retroflux-nes --version 0.3.0
+```
+
+Use a freshly extracted vendored source directory, its product and version,
+and add `--pgo` if its rebuild instructions use play profiles. For GBA,
+Docker first [provisions ARMv4T-capable Clang](../.github/linux-arm64-gba.Dockerfile)
+from the checksummed Zig distribution. The actual build still runs without
+network access.
+
 ### Publishing binaries
 
 Follow the individual core's release procedure. The [reusable workflow](../.github/workflows/package-release.yml)
