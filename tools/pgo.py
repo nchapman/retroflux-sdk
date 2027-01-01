@@ -2,8 +2,9 @@
 """Build a libretro core around a recorded play profile.
 
 `record` replays the core's frozen suites and writes libretro/pgo.txt.gz.
-`build` uses it for any target, and `check` measures how much of it still
-matches the source. Release packaging calls `rustflags`.
+`build` uses it for any target without a profile of its own or of its
+architecture, and `check` measures how much of it still matches the source.
+Release packaging calls `rustflags`.
 
 Run from a core's checkout. See docs/pgo.md in the Retroflux repository.
 """
@@ -38,8 +39,6 @@ NAMED = 0.9
 CURRENT = {"aarch64": 0.9}
 CURRENT_ELSEWHERE = 0.75
 CURRENT_OWN = 0.9
-# Releases check the shared profile here, so this target always uses it.
-SHARED_ONLY = "x86_64-unknown-linux-gnu"
 # What stands in for an ID in the stored profile. The standard library has its
 # own copies of some crates that cores also use, such as hashbrown.
 DEPENDENCY, STANDARD = 0, 1
@@ -269,26 +268,31 @@ def crate_ids(src, triple, env, work):
 
 
 def profile_path(src, triple):
-    """A target's own profile if it has one, or else the shared one."""
-    own = src / own_profile(triple)
-    if not own.exists():
-        return src / PROFILE
-    if triple == SHARED_ONLY:
-        raise ValueError(f"{triple} always uses the shared profile: remove {own_profile(triple)}")
-    return own
+    """A target's own profile, or else its architecture's, or else the shared one."""
+    for path in (own_profile(triple), own_profile(architecture(triple))):
+        if (src / path).exists():
+            return src / path
+    return src / PROFILE
 
 
-def own_profile(triple):
-    return PROFILE.with_name(f"pgo-{triple}.txt.gz")
+def architecture(triple):
+    return triple.split("-")[0]
 
 
-def profiled(src):
-    return any(src.glob("libretro/pgo*.txt.gz"))
+def own_profile(name):
+    """The profile of one target, or of every target with one architecture."""
+    return PROFILE.with_name(f"pgo-{name}.txt.gz")
+
+
+def profiled(src, triples):
+    return any(profile_path(src, triple).is_file() for triple in triples)
 
 
 def renew(src, triple):
-    if (src / own_profile(triple)).exists():
-        return f"replace {own_profile(triple)} with `pgo.py instrument` and `pgo.py import`"
+    path = profile_path(src, triple)
+    if path != src / PROFILE:
+        scope = "" if path == src / own_profile(triple) else " --architecture"
+        return f"replace {path.relative_to(src)} with `pgo.py instrument` and `pgo.py import{scope}`"
     return "run `pgo.py record` (starter: `mise run pgo:record`)"
 
 
@@ -374,14 +378,16 @@ def check(src, env, work, triple=None, required=True):
     text, named = stored(src, triple, env, work)
     kept = named * share(text, linked.read_bytes())
     notice = "::notice::" if env.get("GITHUB_ACTIONS") else ""
-    print(f"{notice}play profile: {kept:.1%} of its work matches the source for {triple}", flush=True)
-    own = path == src / own_profile(triple)
-    if not (required or own):
+    enforce = required or path == src / own_profile(triple)
+    enough = CURRENT_OWN if path != src / PROFILE else CURRENT.get(architecture(triple), CURRENT_ELSEWHERE)
+    policy = f"{enough:.0%} required" if enforce else "report only"
+    print(f"{notice}play profile {path.name} for {triple}: {named:.1%} nameable, "
+          f"{kept:.1%} matched ({policy})", flush=True)
+    if not enforce:
         return
     if named < NAMED:
         raise ValueError(f"only {named:.0%} of the play profile's work is named in {triple}: "
                          + renew(src, triple))
-    enough = CURRENT_OWN if own else CURRENT.get(triple.split("-")[0], CURRENT_ELSEWHERE)
     if kept < enough:
         raise ValueError(f"the play profile is out of date: {renew(src, triple)}")
 
@@ -398,8 +404,9 @@ def local_config(paths, core):
 
 
 def record(src, env, work, local, cases):
-    if (src / own_profile(rust()[1])).exists():
-        raise ValueError(f"this computer uses {own_profile(rust()[1])}: remove it to record the shared profile here")
+    path = profile_path(src, rust()[1])
+    if path != src / PROFILE:
+        raise ValueError(f"this computer uses {path.relative_to(src)}: remove it to record the shared profile here")
     paths = tomllib.loads((src / local).read_text(encoding="utf-8"))["paths"]
     core = instrumented(src, rust()[1], env, work)
     with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -433,8 +440,10 @@ def main():
     record_args.epilog = "Additional arguments go to Lab suite run (default: all acceptance cases)."
     mode = modes.add_parser("instrument", help="build a core that records its play, to run elsewhere")
     mode.add_argument("--target", required=True)
-    mode = modes.add_parser("import", help="give one target its own profile, recorded elsewhere")
-    mode.add_argument("--target", required=True)
+    mode = modes.add_parser("import", help="give a target or an architecture its own profile, recorded elsewhere")
+    mode.add_argument("--target", required=True, help="the target that it was recorded on")
+    mode.add_argument("--architecture", action="store_true",
+                      help="use it for every target with that architecture")
     mode.add_argument("raw", nargs="+", type=Path, help=".profraw files")
     # `mise run pgo:record -- --suite NAME` reaches us without its `--`.
     args, extra = parser.parse_known_args()
@@ -455,9 +464,8 @@ def main():
         elif args.mode == "instrument":
             print(instrumented(src, args.target, env, work))
         elif args.mode == "import":
-            if args.target == SHARED_ONLY:
-                raise ValueError(f"{SHARED_ONLY} always uses the shared profile")
-            store(src / own_profile(args.target), args.raw, args.target)
+            name = architecture(args.target) if args.architecture else args.target
+            store(src / own_profile(name), args.raw, args.target)
         else:
             jobs = min(32, max(1, (os.cpu_count() or 1) // 4))
             record(src, env, work, args.local, extra or ["--group", "acceptance", "--jobs", str(jobs)])

@@ -101,13 +101,20 @@ python3 -B "$SDK/tools/pgo.py" import --target armv7-unknown-linux-gnueabihf /so
 ```
 
 This writes `libretro/pgo-armv7-unknown-linux-gnueabihf.txt.gz`, which only
-that target uses. Build with the same linker and CPU settings as a release;
-the source archive's `REBUILD.txt` lists them. Emulation is fine for recording,
-because a profile counts branches rather than time. Record both again when
-hot code changes: packaging also stops if a target's own profile is stale.
+that target uses. Add `--architecture` to `import` to cover every target with
+the same architecture instead. A profile recorded on x86-64 Linux then becomes
+`libretro/pgo-x86_64.txt.gz`, which Windows uses too. A target's own profile
+comes first, then its architecture's, then the shared one. Use the exact
+lowercase paths written by the tools. Opted-in releases reject mixed-case
+names before extraction so every build host sees the same profiles.
 
-Linux x86-64 is reserved for checking the shared profile. Don't add a
-target-specific file for it. Instrumentation and profile use set fat LTO
+Build with the same linker and CPU settings as a release; the source
+archive's `REBUILD.txt` lists them. Emulation is fine for recording,
+because a profile counts branches rather than time. Refresh each affected
+profile when hot code changes. Use `--architecture` again when replacing an
+architecture profile.
+
+Instrumentation and profile use set fat LTO
 and one codegen unit for those builds only, so function names stay stable.
 Set extra compiler flags in the environment, not in a Cargo config file: a
 profiled build can't add to those, so it stops instead of dropping them.
@@ -124,7 +131,23 @@ python3 -B "$SDK/tools/pgo.py" check
 The percentage counts all recorded work, including functions that can no
 longer be named in the new build. A check requires at least 90% nameable
 work. Of the original total, at least 90% must match on ARM64 or for a
-target's own profile; the shared threshold elsewhere is 75%. Opted-in
-releases enforce the shared match threshold on Linux x86-64 and check each
-target's own profile on that target. When comparing changes to hot code,
-record a profile for each side or build both without one.
+profile recorded for that target or architecture; the shared threshold
+elsewhere is 75%.
+
+Opted-in releases enforce the match threshold once per profile in use.
+After resolving overrides, the first target using each file checks it, in
+this order: Linux x86-64, macOS ARM64, Windows x86-64, Android ARM64, Linux
+ARMv7. Other consumers still require 90% nameable work but only report the
+match percentage. For example, if Linux and Windows share `pgo-x86_64.txt.gz`,
+Linux checks it. If Linux has an exact-target override, Windows checks the
+architecture profile instead. The build log names the selected file and
+reports the nameable share, match percentage and whether that match is
+required or informational.
+
+If x86-64 and ARM64 both have architecture profiles, Linux ARMv7 may be the
+only target left using the shared profile. The 57% example above would fail
+its 75% threshold. Record a profile for ARMv7 or remove the shared profile
+to build that target without PGO.
+
+When comparing changes to hot code, record a profile for each side or build
+both without one.

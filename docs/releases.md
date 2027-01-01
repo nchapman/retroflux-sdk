@@ -77,12 +77,15 @@ The [local ZIP packager](core-packaging.md) does not publish or sign artifacts.
    [release_build.py](../tools/release_build.py) so `REBUILD.txt` matches
    the binaries.
 
-   Opting in requires at least one committed profile. Each target uses
-   `libretro/pgo-<target-triple>.txt.gz` first, then `libretro/pgo.txt.gz`.
-   Linux x86-64 accepts only the shared profile; a target override is an error.
+   Opting in requires at least one committed profile that a release target
+   uses. Keep profile paths lowercase: source packaging rejects case variants
+   so that all runners agree on the filenames. Each target uses
+   `libretro/pgo-<target-triple>.txt.gz` first, then
+   `libretro/pgo-<architecture>.txt.gz`, then `libretro/pgo.txt.gz`.
    Without a matching profile the job logs that target and builds it without PGO.
-   A stale target-specific profile fails the build, as does a stale shared
-   profile when used on Linux x86-64.
+   The full release requires a [freshness check](pgo.md#keep-it-current)
+   on one representative target for every profile actually used. An override
+   moves responsibility for the previous profile to its next consumer, if any.
 3. [Verify the complete set](../tools/release_publish.py) and create
    `SHA256SUMS`. Distribute the reviewed
    corresponding source with the binaries. Never replace a published file with
