@@ -198,8 +198,8 @@ The public commit is in REVISION; see notices/DEPENDENCIES.txt and vendor/ for t
         # The recipe's build tool goes with the source that needs it.
         build = PGO_BUILD
         intro += """Use Python 3.12+ for the commands below. Each prints the library path.
-Targets use libretro/pgo-<target>.txt.gz if present, otherwise libretro/pgo.txt.gz.
-x86_64-unknown-linux-gnu accepts only the shared libretro/pgo.txt.gz.
+Targets use libretro/pgo-<target>.txt.gz if present, or else
+libretro/pgo-<architecture>.txt.gz, or else libretro/pgo.txt.gz.
 Profiled builds need `rustup component add llvm-tools`. Targets without either
 profile use the ordinary release build.
 

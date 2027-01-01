@@ -356,11 +356,15 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(pgo.mock_calls, [])
             self.assertEqual(source_pgo.mock_calls, [])
 
-    def test_reserved_target_override_is_rejected_only_with_opt_in(self):
-        self.write("libretro/pgo-x86_64-unknown-linux-gnu.txt.gz", "profile")
-        with self.assertRaisesRegex(ValueError, "shared profile"):
-            self.build_psx("", ["-Cprofile-use=play"])
-        self.assertEqual(list(self.out.iterdir()), [])
+    def test_x86_64_can_have_its_own_profile(self):
+        self.write("libretro/pgo-x86_64.txt.gz", "profile")
+        symbols = "".join(f"0000 T retro_{name}\n" for name in release.binaries.EXPORTS)
+        with patch.object(release.pgo, "rustflags", return_value=["-Cprofile-use=play"]) as flags, \
+                patch.object(release.pgo, "check") as check:
+            self.build_psx(symbols, ["-Cprofile-use=play"], only=release.LINUX)
+        flags.assert_called_once()
+        self.assertEqual(check.call_args.args[3], release.LINUX)
+        self.assertTrue(check.call_args.kwargs["required"])
 
     def test_opt_in_requires_a_profile_and_matching_instructions(self):
         args = self.src, self.out, release.PSX, VERSION, None, self.work

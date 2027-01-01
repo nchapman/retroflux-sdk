@@ -25,6 +25,7 @@ NG = "retroflux-ng"
 GENESIS = "retroflux-genesis"  # Original release tags
 MD = "retroflux-md"
 ARMV7 = "armv7-unknown-linux-gnueabihf"
+LINUX = "x86_64-unknown-linux-gnu"
 PICO = "retroflux-pico"  # Original release tags
 P8 = "retroflux-p8"
 PSX = "retroflux-psx"
@@ -359,8 +360,11 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
         if use_pgo and pgo.profile_path(src, triple).is_file():
             build_env = pgo.profile_env(build_env)
             profile = pgo.rustflags(src, triple, build_env, work)
-            # One target shows whether the shared profile is stale. Others may use less of it.
-            pgo.check(src, build_env, work, triple, required=target == "linux-x86_64")
+            # One target shows whether a profile is stale. Others may use less of it. Linux x86-64
+            # does so for the shared one too, and macOS only if x86-64 has its own.
+            apart = pgo.profile_path(src, LINUX) != src / pgo.PROFILE
+            required = target == "linux-x86_64" or (target == "macos-arm64" and apart)
+            pgo.check(src, build_env, work, triple, required=required)
             flags = "\x1f".join([build_env["CARGO_ENCODED_RUSTFLAGS"], *profile])
             build_env = dict(build_env, CARGO_ENCODED_RUSTFLAGS=flags)
         elif use_pgo:
