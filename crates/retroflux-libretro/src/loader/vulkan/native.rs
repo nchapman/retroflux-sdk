@@ -10,7 +10,7 @@ use retroflux_frame::surface::{Rebuild, Recovery, Redraw, vulkan, vulkan_error};
 use super::super::NativeWindow;
 use super::context::Context;
 use super::frame::{Frame, SLOTS, Shared, Source, acquired, finish_refresh};
-use super::readback::Readback;
+use super::readback::{Order, Readback};
 use crate::loader::native::ViewportLimits;
 
 use pipeline::Pipeline;
@@ -330,7 +330,7 @@ impl Presenter {
         let (image, mut frame) = acquired(self.acquire(ctx, index), frame, |frame| {
             self.slots[index]
                 .commands
-                .submit_native(ctx, &self.shared, frame, None)
+                .submit_signaling(ctx, &self.shared, frame, None)
         })?;
         self.missed = true;
         if image.is_some() {
@@ -345,7 +345,7 @@ impl Presenter {
             if let Err(failure) =
                 self.slots[index]
                     .commands
-                    .submit_native(ctx, &self.shared, frame, None)
+                    .submit_signaling(ctx, &self.shared, frame, None)
             {
                 retroflux_core::log!("Retiring rejected Vulkan frame: {failure}");
             }
@@ -356,7 +356,7 @@ impl Presenter {
         let finished = image.map(|i| self.chain.as_ref().unwrap().targets[i as usize].finished);
         if let Err(error) = slot
             .commands
-            .submit_native(ctx, &self.shared, frame, finished)
+            .submit_signaling(ctx, &self.shared, frame, finished)
         {
             self.recovery.abandon();
             return Err(error);
@@ -492,13 +492,7 @@ impl Source {
         self.validate_image(family)?;
         if self.view == vk::ImageView::null()
             || self.view_type != vk::ImageViewType::TYPE_2D
-            || !matches!(
-                self.format,
-                vk::Format::R8G8B8A8_UNORM
-                    | vk::Format::R8G8B8A8_SRGB
-                    | vk::Format::B8G8R8A8_UNORM
-                    | vk::Format::B8G8R8A8_SRGB
-            )
+            || Order::from_format(self.format).is_none()
         {
             return Err("native Vulkan requires a sampled 2D RGBA8 or BGRA8 view");
         }

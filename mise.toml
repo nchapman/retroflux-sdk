@@ -109,6 +109,10 @@ flock -w 120 9
 sh tools/sdk-gles.sh
 '''
 
+[tasks."sdk:graphics:retroarch"]
+description = "Smoke-test Pulse on Linux Wayland with a trusted RetroArch (--desktop or --gles PATH)"
+run = "python3 -B tools/sdk-retroarch.py"
+
 [tasks."sdk:graphics:macos-vulkan"]
 description = "Check native and exported Vulkan on a Mac with MoltenVK"
 run = '''
@@ -151,6 +155,7 @@ run = [
     "cargo test --locked -p retroflux-cpu --features record",
     "cargo test --locked -p retroflux-libretro-export --features oracle --test export",
     { task = "sdk:graphics:check" },
+    "python3 -B tools/test_sdk_retroarch.py",
     "cargo test --locked -p retroflux-pulse --features gles",
     "cargo test --locked -p retroflux-frame --all-features",
     "cargo test --locked -p retroflux-libretro --features gpu,gl,gles,vulkan --lib",

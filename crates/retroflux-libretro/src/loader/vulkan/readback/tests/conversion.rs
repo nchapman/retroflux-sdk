@@ -1,6 +1,66 @@
-use super::Order;
+use super::{Order, Source, vk};
+use ash::vk::Handle;
 use std::hint::black_box;
 use std::time::Instant;
+
+fn source(format: vk::Format) -> Source {
+    Source {
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        view: vk::ImageView::from_raw(2),
+        #[cfg(all(target_os = "linux", feature = "gpu"))]
+        view_type: vk::ImageViewType::TYPE_2D,
+        image: vk::Image::from_raw(1),
+        layout: vk::ImageLayout::GENERAL,
+        format,
+        components: vk::ComponentMapping::default(),
+        range: vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .level_count(1)
+            .layer_count(1),
+        family: vk::QUEUE_FAMILY_IGNORED,
+    }
+}
+
+#[test]
+fn packed_views_preserve_encoded_rgb_and_force_opaque_alpha() {
+    for format in [
+        vk::Format::A8B8G8R8_UNORM_PACK32,
+        vk::Format::A8B8G8R8_SRGB_PACK32,
+    ] {
+        let mut view = source(format);
+        if cfg!(target_endian = "big") {
+            assert!(view.validate(0).is_err());
+            continue;
+        }
+        let packed = 0x0042_80e7_u32.to_ne_bytes();
+        let mut pixel = [0; 4];
+        let order = view.validate(0).unwrap();
+        assert!(matches!(order, Order::Rgba));
+        order.copy_xrgb(&packed, &mut pixel);
+        assert_eq!(u32::from_ne_bytes(pixel), 0xffe7_8042);
+        view.components.r = vk::ComponentSwizzle::B;
+        assert!(view.validate(0).is_err());
+        view.components.b = vk::ComponentSwizzle::R;
+        let order = view.validate(0).unwrap();
+        assert!(matches!(order, Order::Bgra));
+        order.copy_xrgb(&packed, &mut pixel);
+        assert_eq!(u32::from_ne_bytes(pixel), 0xff42_80e7);
+    }
+}
+
+#[test]
+fn same_size_is_not_enough_for_raw_color_copies() {
+    for format in [
+        vk::Format::A8B8G8R8_UINT_PACK32,
+        vk::Format::A8B8G8R8_SNORM_PACK32,
+        vk::Format::A2B10G10R10_UNORM_PACK32,
+    ] {
+        assert_eq!(
+            source(format).validate(0).err(),
+            Some("unsupported Vulkan image format")
+        );
+    }
+}
 
 // The previous host readback: copy first, then convert in place.
 fn two_pass(order: Order, mapped: &[u8], pixels: &mut [u8]) {

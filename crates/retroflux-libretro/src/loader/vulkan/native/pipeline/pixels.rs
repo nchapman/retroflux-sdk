@@ -4,6 +4,18 @@ use crate::loader::vulkan::{Negotiation, Readback, Vulkan, abi::Image, bench};
 #[test]
 #[ignore = "requires a Vulkan device; on Linux run mise run sdk:graphics:mesa"]
 fn draw_active_rows_through_srgb_swizzle_to_unorm() {
+    draw_swizzled(vk::Format::R8G8B8A8_SRGB);
+}
+
+#[cfg(target_endian = "little")]
+#[test]
+#[ignore = "requires a Vulkan device; on Linux run mise run sdk:graphics:mesa"]
+fn draw_packed_views_to_unorm() {
+    draw_swizzled(vk::Format::A8B8G8R8_UNORM_PACK32);
+    draw_swizzled(vk::Format::A8B8G8R8_SRGB_PACK32);
+}
+
+fn draw_swizzled(view_format: vk::Format) {
     let mut backend = Vulkan::new().unwrap();
     backend.prepare(Negotiation::default()).unwrap();
     let session = backend.active.as_ref().unwrap();
@@ -23,7 +35,7 @@ fn draw_active_rows_through_srgb_swizzle_to_unorm() {
             // Finish the producer, then reuse its scratch layer as our output.
             let mut bytes = Vec::new();
             backend.read(4, 6, &mut bytes).unwrap();
-            let info = fixture.info.format(vk::Format::R8G8B8A8_SRGB).components(
+            let info = fixture.info.format(view_format).components(
                 vk::ComponentMapping::default()
                     .r(vk::ComponentSwizzle::B)
                     .b(vk::ComponentSwizzle::R),
@@ -44,16 +56,17 @@ fn draw_active_rows_through_srgb_swizzle_to_unorm() {
             // SAFETY: A mutable 2-layer image with disjoint view ranges. All uses
             // complete in synchronous read() on the same device before cleanup.
             unsafe {
-                let source = Source {
+                let input = Image {
                     view: device.create_image_view(&info, None).unwrap(),
-                    view_type: info.view_type,
-                    image: info.image,
+                    info,
                     layout: fixture.layout,
-                    format: info.format,
-                    components: info.components,
-                    range: info.subresource_range,
-                    family: api.family,
                 };
+                (api.set_image)(api.handle, &input, 0, std::ptr::null(), api.family);
+                let source = session.shared.setup().source.unwrap();
+                source.validate_native(api.family).unwrap();
+                backend.read(4, 6, &mut bytes).unwrap();
+                assert_eq!(bytes[..48], 0xff0080ff_u32.to_ne_bytes().repeat(12));
+                assert_eq!(bytes[48..], 0xffff0000_u32.to_ne_bytes().repeat(12));
                 let target = Image {
                     view: device.create_image_view(&target_info, None).unwrap(),
                     info: target_info,

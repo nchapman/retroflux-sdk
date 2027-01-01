@@ -90,6 +90,15 @@ struct Target {
     height: u32,
 }
 
+fn accepts_desktop_gl(api: HardwareApi, kind: retro_hw_context_type) -> bool {
+    match kind {
+        RETRO_HW_CONTEXT_OPENGL_CORE => matches!(api, HardwareApi::Auto | HardwareApi::GlCore),
+        #[cfg(target_os = "linux")]
+        RETRO_HW_CONTEXT_OPENGL => api == HardwareApi::Auto,
+        _ => false,
+    }
+}
+
 /// `data` follows the in/out contract for SET_HW_RENDER.
 pub(super) unsafe fn negotiate(
     slot: &mut Option<Hardware>,
@@ -121,12 +130,13 @@ pub(super) unsafe fn negotiate(
         | RETRO_HW_CONTEXT_OPENGLES_VERSION => gles::negotiate(api, request)
             .and_then(|gl| gl.check_driver(reject_software_gpu))
             .map(|gl| Hardware::Gl(Box::new(gl))),
-        RETRO_HW_CONTEXT_OPENGL_CORE if matches!(api, HardwareApi::Auto | HardwareApi::GlCore) => {
+        kind if accepts_desktop_gl(api, kind) => {
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             let gl = match native {
                 Some(window) => native::create(request, window).or_else(|error| {
                     retroflux_core::log!("Wayland GL unavailable: {error}; using offscreen GL");
-                    *native = None;
+                    // Discard the window only on commit below: a failed
+                    // compatibility request can be followed by another API.
                     Gl::create(request)
                 }),
                 None => Gl::create(request),
@@ -369,6 +379,18 @@ impl Hardware {
         Ok(())
     }
 
+    pub(super) fn reject_refresh(&self, reason: &'static str) -> Result<(), &'static str> {
+        if let Self::Vulkan {
+            backend,
+            ready: true,
+            ..
+        } = self
+        {
+            return backend.reject_refresh(reason);
+        }
+        Err(reason)
+    }
+
     /// Keep timing sinks synchronous without staging or mapping an image.
     pub(super) fn finish_without_pixels(
         &self,
@@ -470,10 +492,17 @@ fn check_renderer(renderer: Option<&CStr>) -> Result<(), String> {
 
 impl Gl {
     fn check_driver(self, reject_software: bool) -> Result<Self, String> {
-        if !reject_software {
+        let legacy = self.request.context_type == RETRO_HW_CONTEXT_OPENGL;
+        if !legacy && !reject_software {
             return Ok(self);
         }
         let _current = self.bind().map_err(|e| e.to_string())?;
+        if legacy {
+            self.check_compatibility_profile()?;
+        }
+        if !reject_software {
+            return Ok(self);
+        }
         let query = self
             .proc_address(c"glGetString")
             .ok_or("missing glGetString")?;
@@ -487,6 +516,34 @@ impl Gl {
         };
         check_renderer(renderer)?;
         Ok(self)
+    }
+
+    // A non-null glBegin address alone is not proof: EGL can return a
+    // dispatch stub even when the current context excludes deprecated GL.
+    fn check_compatibility_profile(&self) -> Result<(), String> {
+        let query = self
+            .proc_address(c"glGetIntegerv")
+            .ok_or("missing glGetIntegerv")?;
+        // SAFETY: The desktop context is current. Each queried parameter
+        // returns a single GLint. Leave invalid queries at a failing sentinel.
+        let get = unsafe {
+            let query: unsafe extern "system" fn(u32, *mut i32) = std::mem::transmute(query);
+            move |name| {
+                let mut value = -1;
+                query(name, &mut value);
+                u32::try_from(value).map_err(|_| "cannot query desktop GL profile")
+            }
+        };
+        let version = (get(glow::MAJOR_VERSION)?, get(glow::MINOR_VERSION)?);
+        let profile = get(glow::CONTEXT_PROFILE_MASK)?;
+        let flags = get(glow::CONTEXT_FLAGS)?;
+        if version < (3, 3)
+            || profile != glow::CONTEXT_COMPATIBILITY_PROFILE_BIT
+            || flags & glow::CONTEXT_FLAG_FORWARD_COMPATIBLE_BIT != 0
+        {
+            return Err("legacy GL requires an OpenGL 3.3+ compatibility profile".into());
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -548,14 +605,24 @@ impl Gl {
         display: egl::Display,
         config: egl::Config,
     ) -> Result<Self, String> {
-        let (major, minor) = (request.version_major, request.version_minor).max((3, 3));
+        // libretro.h (ae22deb) permits newer compatibility GL for OpenGL
+        // 2.x. As in RetroArch 69a4f0e / 4e43908 runloop.c, only GL Core
+        // specifies a desktop version. Keep our framebuffer path at 3.3+.
+        let ((major, minor), profile) = if request.context_type == RETRO_HW_CONTEXT_OPENGL {
+            ((3, 3), egl::CONTEXT_OPENGL_COMPATIBILITY_PROFILE_BIT)
+        } else {
+            (
+                (request.version_major, request.version_minor).max((3, 3)),
+                egl::CONTEXT_OPENGL_CORE_PROFILE_BIT,
+            )
+        };
         let attrs = [
             egl::CONTEXT_MAJOR_VERSION,
             i32::try_from(major).map_err(|_| "invalid major version")?,
             egl::CONTEXT_MINOR_VERSION,
             i32::try_from(minor).map_err(|_| "invalid minor version")?,
             egl::CONTEXT_OPENGL_PROFILE_MASK,
-            egl::CONTEXT_OPENGL_CORE_PROFILE_BIT,
+            profile,
             egl::CONTEXT_OPENGL_DEBUG,
             i32::from(request.debug_context),
             egl::NONE,

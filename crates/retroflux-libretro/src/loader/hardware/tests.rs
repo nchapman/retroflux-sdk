@@ -385,23 +385,27 @@ fn context_loss_stops_readback_and_revokes_teardown() {
     assert!(hw.destroy_callback().is_none());
 }
 
+fn set_hw_render(
+    env: &mut crate::loader::environment::Environment,
+    request: &mut retro_hw_render_callback,
+) -> bool {
+    // SAFETY: The descriptor is initialized and writable for this command.
+    unsafe {
+        env.command(
+            None,
+            false,
+            RETRO_ENVIRONMENT_SET_HW_RENDER,
+            std::ptr::from_mut(request).cast(),
+        )
+    }
+}
+
 #[test]
 #[cfg_attr(target_os = "linux", ignore = "requires desktop EGL")]
 fn gl_negotiation_commits_only_the_first_success_during_load() {
     use crate::loader::{Directories, environment::Environment};
 
     unsafe extern "C" fn callback() {}
-    let set = |env: &mut Environment, request: &mut retro_hw_render_callback| {
-        // SAFETY: The descriptor is initialized and writable for this command.
-        unsafe {
-            env.command(
-                None,
-                false,
-                RETRO_ENVIRONMENT_SET_HW_RENDER,
-                std::ptr::from_mut(request).cast(),
-            )
-        }
-    };
     for api in [HardwareApi::Auto, HardwareApi::GlCore] {
         let mut env = Environment::new(
             Directories {
@@ -418,18 +422,18 @@ fn gl_negotiation_commits_only_the_first_success_during_load() {
         request.context_destroy = Some(callback);
         request.cache_context = true;
         request.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
-        assert!(!set(&mut env, &mut request));
+        assert!(!set_hw_render(&mut env, &mut request));
         env.loading = true;
-        request.context_type = RETRO_HW_CONTEXT_OPENGL;
-        assert!(!set(&mut env, &mut request));
+        request.version_major = u32::MAX;
+        assert!(!set_hw_render(&mut env, &mut request));
+        request.version_major = 0;
         assert!(request.get_current_framebuffer.is_none() && request.get_proc_address.is_none());
         assert!(env.hardware.is_none());
-        request.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
         let mut replacement = request;
         replacement.context_destroy = None;
-        assert!(set(&mut env, &mut request));
+        assert!(set_hw_render(&mut env, &mut request));
         assert!(request.get_current_framebuffer.is_some() && request.get_proc_address.is_some());
-        assert!(!set(&mut env, &mut replacement));
+        assert!(!set_hw_render(&mut env, &mut replacement));
         assert!(
             replacement.get_current_framebuffer.is_none() && replacement.get_proc_address.is_none()
         );
@@ -451,4 +455,99 @@ fn gl_negotiation_commits_only_the_first_success_during_load() {
         let profile = unsafe { gl.get_parameter_i32(glow::CONTEXT_PROFILE_MASK) };
         assert_ne!(profile as u32 & glow::CONTEXT_CORE_PROFILE_BIT, 0);
     }
+}
+
+#[test]
+#[cfg_attr(target_os = "linux", ignore = "requires desktop EGL")]
+fn core_only_driver_cannot_satisfy_a_legacy_request() {
+    // SAFETY: Only integers, bools and optional callbacks.
+    let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+    request.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+    let mut gl = Gl::create(request).unwrap();
+    // Simulate a driver that ignored the requested compatibility profile.
+    gl.request.context_type = RETRO_HW_CONTEXT_OPENGL;
+    assert!(gl.check_driver(false).is_err());
+}
+
+fn legacy_request() -> (
+    crate::loader::environment::Environment,
+    retro_hw_render_callback,
+) {
+    use crate::loader::{Directories, environment::Environment};
+
+    unsafe extern "C" fn reset() {}
+    let mut env = Environment::new(
+        Directories {
+            system: ".".into(),
+            save: ".".into(),
+        },
+        Default::default(),
+    )
+    .unwrap();
+    env.loading = true;
+    // SAFETY: Only integers, bools and optional callbacks.
+    let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+    request.context_type = RETRO_HW_CONTEXT_OPENGL;
+    request.context_reset = Some(reset);
+    request.bottom_left_origin = true;
+    (env, request)
+}
+
+#[test]
+fn legacy_gl_rejection_leaves_fallback_and_output_slots_intact() {
+    let (mut env, mut request) = legacy_request();
+    for api in [
+        HardwareApi::GlCore,
+        HardwareApi::Vulkan,
+        #[cfg(all(target_os = "linux", feature = "gles"))]
+        HardwareApi::OffscreenGles,
+        #[cfg(target_os = "macos")]
+        HardwareApi::Auto,
+    ] {
+        env.api = api;
+        assert!(!set_hw_render(&mut env, &mut request));
+        assert!(env.hardware.is_none());
+        assert!(request.get_current_framebuffer.is_none() && request.get_proc_address.is_none());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires desktop EGL"]
+fn legacy_gl_draws_immediate_mode_pixels_through_import_callbacks() {
+    let (mut env, mut request) = legacy_request();
+    env.api = HardwareApi::Auto;
+    // These fields apply to GL Core and GLES 3.1+, not legacy GL.
+    request.version_major = u32::MAX;
+    assert!(set_hw_render(&mut env, &mut request));
+    env.loading = false;
+    let hw = env.hardware.as_mut().unwrap();
+    let reset = hw.prepare(2, 2, env.negotiation).unwrap();
+    let framebuffer = hw.framebuffer();
+    assert_ne!(framebuffer, 0);
+    // SAFETY: The route binds the prepared desktop GL context. Resolve each
+    // function with its GL ABI before starting the immediate-mode primitive.
+    callbacks::run(&mut env, None, || unsafe {
+        reset();
+        assert_eq!(request.get_current_framebuffer.unwrap()(), framebuffer);
+        let proc = |name: &CStr| request.get_proc_address.unwrap()(name.as_ptr()).unwrap();
+        let begin: unsafe extern "system" fn(u32) = std::mem::transmute(proc(c"glBegin"));
+        let color: unsafe extern "system" fn(u8, u8, u8) = std::mem::transmute(proc(c"glColor3ub"));
+        let vertex: unsafe extern "system" fn(f32, f32) = std::mem::transmute(proc(c"glVertex2f"));
+        let end: unsafe extern "system" fn() = std::mem::transmute(proc(c"glEnd"));
+        begin(glow::QUADS);
+        color(255, 0, 0);
+        vertex(-1., 0.);
+        vertex(1., 0.);
+        vertex(1., 1.);
+        vertex(-1., 1.);
+        end();
+    })
+    .unwrap();
+    let hw = env.hardware.as_ref().unwrap();
+    let _current = hw.bind().unwrap();
+    let mut pixels = Vec::new();
+    hw.read(2, 2, &mut pixels).unwrap();
+    assert_eq!(&pixels[..8], 0xffff0000u32.to_ne_bytes().repeat(2));
+    assert_eq!(&pixels[8..], &[0; 8]);
 }

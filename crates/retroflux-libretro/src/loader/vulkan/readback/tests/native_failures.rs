@@ -25,7 +25,7 @@ fn rejected_native_submissions_consume_acquisition_exactly_once() {
         }
         let mut accepted = 0;
         let mut retired = false;
-        let result = native_submission(
+        let result = submit_with_recovery(
             frame,
             done,
             || reset_error.map_or(Ok(()), Err),
@@ -73,7 +73,7 @@ fn fallback_retries_only_retirement_and_accepts_device_loss() {
         frame.waits.push(vk::Semaphore::from_raw(1));
         let mut submitted = false;
         let mut waits = 0;
-        let result = native_submission(
+        let result = submit_with_recovery(
             frame,
             None,
             || Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY),

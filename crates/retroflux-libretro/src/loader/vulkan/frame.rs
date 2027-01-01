@@ -28,8 +28,44 @@ pub(super) struct Source {
     pub family: u32,
 }
 
+// A core's release covers the whole color image, not just the view we
+// sample. Match RetroArch 4e43908, vulkan.c:19426 and vulkan_common.h:75.
+#[derive(Clone, Copy)]
+pub(super) struct Handoff {
+    image: vk::Image,
+    layout: vk::ImageLayout,
+    producer: u32,
+    frontend: u32,
+}
+
+impl Handoff {
+    pub fn barriers(self) -> [vk::ImageMemoryBarrier<'static>; 2] {
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .level_count(vk::REMAINING_MIP_LEVELS)
+            .layer_count(vk::REMAINING_ARRAY_LAYERS);
+        let image = vk::ImageMemoryBarrier::default()
+            .image(self.image)
+            .subresource_range(range)
+            .old_layout(self.layout)
+            .new_layout(self.layout);
+        let access = vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE;
+        [
+            image
+                .src_queue_family_index(self.producer)
+                .dst_queue_family_index(self.frontend)
+                .dst_access_mask(access),
+            image
+                .src_queue_family_index(self.frontend)
+                .dst_queue_family_index(self.producer)
+                .src_access_mask(access),
+        ]
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Frame {
+    pub handoff: Option<Handoff>,
     pub source: Option<Source>,
     pub waits: Vec<vk::Semaphore>,
     pub commands: Vec<vk::CommandBuffer>,
@@ -86,6 +122,8 @@ pub(super) fn acquired(
 
 #[derive(Default)]
 pub(super) struct Shared {
+    family: u32,
+    family_count: u32,
     pending: Mutex<Frame>,
     index: AtomicU32,
     in_flight: Mutex<()>,
@@ -98,6 +136,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    pub fn new(family: u32, family_count: u32) -> Self {
+        Self {
+            family,
+            family_count,
+            ..Self::default()
+        }
+    }
+
     pub fn index(&self) -> u32 {
         self.index.load(Ordering::Acquire)
     }
@@ -139,11 +185,43 @@ impl Shared {
                 pending.rejected = true;
                 return Err(error);
             }
-            let prepared = prepare(pending.source)?;
-            let frame = std::mem::take(&mut *pending);
-            // A second hardware refresh can reference the same image, but
-            // commands and binary semaphores must never be consumed twice.
-            pending.source = frame.source;
+            // Decide from the original core waits, before WSI or a mailbox
+            // adds its own semaphore. Duplicates never wait on the image.
+            let mut source = pending.source;
+            let mut handoff = None;
+            let foreign = source
+                .is_some_and(|s| s.family != vk::QUEUE_FAMILY_IGNORED && s.family != self.family);
+            if foreign && !repeat {
+                let image = source.as_mut().unwrap();
+                if image.family >= self.family_count
+                    || pending.waits.is_empty()
+                    || !pending.commands.is_empty()
+                {
+                    pending.rejected = true;
+                    return Err("invalid Vulkan queue family handoff");
+                }
+                handoff = Some(Handoff {
+                    image: image.image,
+                    layout: image.layout,
+                    producer: image.family,
+                    frontend: self.family,
+                });
+                // The validated handoff brackets every access at submission.
+                // Leave the original source intact if preparation falls back.
+                image.family = self.family;
+                if let Err(error) = image.validate_image(self.family) {
+                    pending.rejected = true;
+                    return Err(error);
+                }
+            }
+            let prepared = prepare(source)?;
+            let mut frame = std::mem::take(&mut *pending);
+            frame.handoff = handoff;
+            frame.source = source;
+            // Only local images can be referenced again without set_image.
+            if !foreign {
+                pending.source = source;
+            }
             (frame, prepared)
         };
         if repeat || !frame.commands.is_empty() {
@@ -305,6 +383,7 @@ pub(super) fn interface(
 #[cfg(test)]
 mod tests {
     mod native_failures;
+    mod ownership;
 
     use super::*;
     use ash::vk::Handle;

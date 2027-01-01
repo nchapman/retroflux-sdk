@@ -1206,7 +1206,11 @@ mod tests {
         // SAFETY: The descriptor contains only integers, bools and optional callbacks.
         let mut req: retro_hw_render_callback = unsafe { std::mem::zeroed() };
         req.context_reset = Some(reset);
-        for kind in [RETRO_HW_CONTEXT_OPENGLES2, RETRO_HW_CONTEXT_VULKAN] {
+        for kind in [
+            RETRO_HW_CONTEXT_OPENGL,
+            RETRO_HW_CONTEXT_OPENGLES2,
+            RETRO_HW_CONTEXT_VULKAN,
+        ] {
             req.context_type = kind;
             // SAFETY: The in/out descriptor remains valid throughout the call.
             assert!(!unsafe {
@@ -1342,21 +1346,29 @@ mod tests {
         unsafe extern "C" fn reset() {}
         // SAFETY: The descriptor contains only integers, bools and optional callbacks.
         let mut req: retro_hw_render_callback = unsafe { std::mem::zeroed() };
-        req.context_type = RETRO_HW_CONTEXT_VULKAN;
         req.context_reset = Some(reset);
-        // The loader is installed but has no ICD. A core can try Vulkan
-        // despite the preference; refusal must leave the GLES path open.
-        // SAFETY: The in/out descriptor remains valid throughout the call.
-        assert!(!unsafe {
-            env.command(
-                None,
-                true,
-                RETRO_ENVIRONMENT_SET_HW_RENDER,
-                (&raw mut req).cast(),
-            )
-        });
-        assert!(env.hardware.is_none());
-        assert!(req.get_proc_address.is_none());
+        #[cfg(feature = "gpu")]
+        {
+            env.native = Some(window_without_surface());
+        }
+        // Neither a missing ICD nor a GL 2.1-only driver satisfies our desktop
+        // path. Keep the output available for another request until success.
+        for kind in [RETRO_HW_CONTEXT_VULKAN, RETRO_HW_CONTEXT_OPENGL] {
+            req.context_type = kind;
+            // SAFETY: The in/out descriptor remains valid throughout the call.
+            assert!(!unsafe {
+                env.command(
+                    None,
+                    true,
+                    RETRO_ENVIRONMENT_SET_HW_RENDER,
+                    (&raw mut req).cast(),
+                )
+            });
+            assert!(env.hardware.is_none());
+            assert!(req.get_proc_address.is_none());
+            #[cfg(feature = "gpu")]
+            assert!(env.native.is_some());
+        }
         req.context_type = preferred;
         // SAFETY: The in/out descriptor remains valid throughout the call.
         assert!(unsafe {
@@ -1367,6 +1379,8 @@ mod tests {
                 (&raw mut req).cast(),
             )
         });
+        #[cfg(feature = "gpu")]
+        assert!(env.native.is_none());
         let guard = env.hardware.as_ref().unwrap().bind().unwrap();
         preferred = RETRO_HW_CONTEXT_NONE;
         // SAFETY: Same writable context tag as above.
@@ -1383,6 +1397,7 @@ mod tests {
         for kind in [
             RETRO_HW_CONTEXT_VULKAN,
             RETRO_HW_CONTEXT_OPENGL_CORE,
+            RETRO_HW_CONTEXT_OPENGL,
             RETRO_HW_CONTEXT_OPENGLES2,
         ] {
             for reject in [true, false] {

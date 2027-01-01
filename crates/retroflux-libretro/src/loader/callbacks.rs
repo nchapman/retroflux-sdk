@@ -217,12 +217,15 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
         if data.addr() == usize::MAX
             && let Some(hw) = &mut r.env.hardware
         {
-            if !r.running
+            if !r.running {
+                return Err("invalid hardware frame");
+            }
+            if !hw.fits(width, height)
                 || r.env.av.is_none_or(|av| {
                     width > av.geometry.max_width || height > av.geometry.max_height
                 })
             {
-                return Err("invalid hardware frame");
+                return hw.reject_refresh("invalid hardware frame");
             }
             let start = r.env.report.as_ref().map(|_| std::time::Instant::now());
             #[cfg(all(target_os = "linux", feature = "gles"))]
@@ -267,7 +270,13 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             let shared = false;
             #[cfg(feature = "gpu")]
             if !shared && r.env.require_gpu {
-                return Err("required GPU frame transfer unavailable");
+                let reason = "required GPU frame transfer unavailable";
+                // An external lease, even if declined, has consumed the work.
+                // Otherwise a failed setup has no CPU fallback in this mode.
+                if external.is_none() {
+                    return hw.reject_refresh(reason);
+                }
+                return Err(reason);
             }
             // Only untransferred frames can finish here. Even a declined
             // display lease has queued the source work; never resubmit it or

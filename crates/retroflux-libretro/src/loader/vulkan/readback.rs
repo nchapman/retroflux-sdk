@@ -25,6 +25,7 @@ pub(super) struct Readback {
     device: Device,
     pool: vk::CommandPool,
     command: vk::CommandBuffer,
+    ownership: [vk::CommandBuffer; 2],
     fence: vk::Fence,
     queue: vk::Queue,
     pending: std::cell::Cell<bool>,
@@ -69,8 +70,7 @@ fn finish_submission(
     }
 }
 
-#[cfg(any(test, all(target_os = "linux", feature = "gpu")))]
-fn native_submission(
+fn submit_with_recovery(
     mut frame: Frame,
     done: Option<vk::Semaphore>,
     reset: impl FnOnce() -> Result<(), vk::Result>,
@@ -86,8 +86,9 @@ fn native_submission(
     };
     retroflux_core::log!("{message}: {error}");
     if error != vk::Result::ERROR_DEVICE_LOST {
-        // No wait was accepted. Drop the appended presentation command and
-        // signal, but consume the WSI acquisition and core work together.
+        // No wait was accepted. Drop the appended display command and
+        // signal, but consume any display wait and core work together.
+        // enqueue still brackets the submission with both ownership barriers.
         // Bypass the failed fence; once accepted only the idle wait may retry.
         if done.is_some() {
             frame.commands.pop();
@@ -98,7 +99,7 @@ fn native_submission(
             }
             Err(vk::Result::ERROR_DEVICE_LOST) => {}
             Err(error) => {
-                // Idle alone cannot retire a WSI signal without a queue wait.
+                // Idle cannot consume a wait or return image ownership.
                 retroflux_core::log!("Cannot safely retire Vulkan frame: {error}");
                 std::process::abort();
             }
@@ -194,7 +195,9 @@ impl Staging {
 
 impl Readback {
     pub fn new(ctx: &Context) -> Result<Self, String> {
-        let pool = vk::CommandPoolCreateInfo::default().queue_family_index(ctx.family);
+        let pool = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(ctx.family)
+            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
         let device = &ctx.device;
         // SAFETY: Only the owner thread records into this dedicated pool for
         // the negotiated family. The guard cleans up on any intermediate error.
@@ -205,6 +208,7 @@ impl Readback {
                     .create_command_pool(&pool, None)
                     .map_err(|e| format!("creating Vulkan command pool: {e}"))?,
                 command: vk::CommandBuffer::null(),
+                ownership: [vk::CommandBuffer::null(); 2],
                 fence: vk::Fence::null(),
                 queue: ctx.queue,
                 pending: std::cell::Cell::new(false),
@@ -213,10 +217,12 @@ impl Readback {
             let alloc = vk::CommandBufferAllocateInfo::default()
                 .command_pool(target.pool)
                 .level(vk::CommandBufferLevel::PRIMARY)
-                .command_buffer_count(1);
-            target.command = device
+                .command_buffer_count(3);
+            let commands = device
                 .allocate_command_buffers(&alloc)
-                .map_err(|e| format!("allocating Vulkan command buffer: {e}"))?[0];
+                .map_err(|e| format!("allocating Vulkan command buffers: {e}"))?;
+            target.command = commands[0];
+            target.ownership = [commands[1], commands[2]];
             target.fence = device
                 .create_fence(&vk::FenceCreateInfo::default(), None)
                 .map_err(|e| format!("creating Vulkan fence: {e}"))?;
@@ -317,7 +323,7 @@ impl Readback {
                 frame.commands.push(self.command);
                 frame.waits.push(target.ready);
                 self.submit_signaling(ctx, shared, frame, Some(target.done))?;
-                target.retire_next(shared)
+                super::frame::finish_refresh(target.retire_next(shared), || self.wait(shared))
             },
         )
     }
@@ -361,26 +367,8 @@ impl Readback {
         if frame.source.is_none() && !frame.has_work() && done.is_none() {
             return Ok(());
         }
-        // SAFETY: This slot has no pending submission.
-        unsafe { self.device.reset_fences(&[self.fence]) }.map_err(|_| "resetting Vulkan fence")?;
-        Self::enqueue(ctx, shared, &frame, done, self.fence)
-            .map_err(|_| "submitting Vulkan frame")?;
-        self.submitted(shared, done)
-    }
 
-    #[cfg(all(target_os = "linux", feature = "gpu"))]
-    pub(super) fn submit_native(
-        &self,
-        ctx: &Context,
-        shared: &Shared,
-        frame: Frame,
-        done: Option<vk::Semaphore>,
-    ) -> Result<(), &'static str> {
-        debug_assert!(!self.pending.get());
-        if !frame.has_work() && done.is_none() {
-            return Ok(());
-        }
-        native_submission(
+        submit_with_recovery(
             frame,
             done,
             // SAFETY: This slot has no pending submission.
@@ -391,7 +379,7 @@ impl Readback {
                 } else {
                     vk::Fence::null()
                 };
-                Self::enqueue(ctx, shared, frame, done, fence)
+                self.enqueue(ctx, shared, frame, done, fence)
             },
             || {
                 shared.with_queue(|| {
@@ -404,12 +392,44 @@ impl Readback {
     }
 
     fn enqueue(
+        &self,
         ctx: &Context,
         shared: &Shared,
         frame: &Frame,
         done: Option<vk::Semaphore>,
         fence: vk::Fence,
     ) -> Result<(), vk::Result> {
+        // Keep the pair independent of the optional pixel command. This
+        // also returns the image on discard, failed recording and recovery.
+        let mut wrapped;
+        let mut commands = frame.commands.as_slice();
+        if let Some(handoff) = frame.handoff {
+            let begin = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            for (command, barrier) in self.ownership.into_iter().zip(handoff.barriers()) {
+                // SAFETY: The slot is idle, including on a retry after a
+                // rejected submission. Begin implicitly resets this buffer.
+                // The core released the whole image before signaling its wait.
+                unsafe {
+                    self.device.begin_command_buffer(command, &begin)?;
+                    self.device.cmd_pipeline_barrier(
+                        command,
+                        vk::PipelineStageFlags::ALL_COMMANDS,
+                        vk::PipelineStageFlags::ALL_COMMANDS,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &[barrier],
+                    );
+                    self.device.end_command_buffer(command)?;
+                }
+            }
+            wrapped = Vec::with_capacity(commands.len() + 2);
+            wrapped.push(self.ownership[0]);
+            wrapped.extend_from_slice(commands);
+            wrapped.push(self.ownership[1]);
+            commands = &wrapped;
+        }
         let signals = [frame.signal, done.unwrap_or_default()];
         let signals = match (frame.signal == vk::Semaphore::null(), done.is_some()) {
             (false, true) => &signals[..],
@@ -421,7 +441,7 @@ impl Readback {
         let submit = vk::SubmitInfo::default()
             .wait_semaphores(&frame.waits)
             .wait_dst_stage_mask(&stages)
-            .command_buffers(&frame.commands)
+            .command_buffers(commands)
             .signal_semaphores(signals);
         // SAFETY: Live, submit-ready commands and binary semaphores. Only
         // submit under the core queue lock, with a reset or null fence.
@@ -584,7 +604,7 @@ impl Readback {
 }
 
 #[derive(Clone, Copy)]
-enum Order {
+pub(super) enum Order {
     Rgba,
     Bgra,
 }
@@ -592,7 +612,7 @@ enum Order {
 impl Source {
     pub(super) fn validate_image(self, family: u32) -> Result<(), &'static str> {
         if self.family != vk::QUEUE_FAMILY_IGNORED && self.family != family {
-            return Err("Vulkan queue family ownership transfer unsupported");
+            return Err("Vulkan image without queue family acquisition");
         }
         if self.image == vk::Image::null()
             || !matches!(
@@ -621,14 +641,8 @@ impl Source {
             (Swizzle::B, Swizzle::IDENTITY | Swizzle::G, Swizzle::R) => true,
             _ => return Err("unsupported Vulkan image component swizzle"),
         };
-        let bgra = match self.format {
-            vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB => false,
-            vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => true,
-            #[cfg(target_endian = "little")]
-            vk::Format::A8B8G8R8_UNORM_PACK32 | vk::Format::A8B8G8R8_SRGB_PACK32 => false,
-            _ => return Err("unsupported Vulkan image format"),
-        };
-        Ok(if bgra ^ swapped {
+        let order = Order::from_format(self.format).ok_or("unsupported Vulkan image format")?;
+        Ok(if matches!(order, Order::Bgra) ^ swapped {
             Order::Bgra
         } else {
             Order::Rgba
@@ -637,6 +651,20 @@ impl Source {
 }
 
 impl Order {
+    // Native sampling and raw transfers accept the same view formats. PACK32
+    // puts R in the low bits, hence first in memory only on little endian.
+    pub(super) fn from_format(format: vk::Format) -> Option<Self> {
+        match format {
+            vk::Format::R8G8B8A8_UNORM | vk::Format::R8G8B8A8_SRGB => Some(Self::Rgba),
+            vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB => Some(Self::Bgra),
+            #[cfg(target_endian = "little")]
+            vk::Format::A8B8G8R8_UNORM_PACK32 | vk::Format::A8B8G8R8_SRGB_PACK32 => {
+                Some(Self::Rgba)
+            }
+            _ => None,
+        }
+    }
+
     fn copy_xrgb(self, mapped: &[u8], pixels: &mut [u8]) {
         debug_assert_eq!(mapped.len(), pixels.len());
         debug_assert_eq!(mapped.len() % 4, 0);

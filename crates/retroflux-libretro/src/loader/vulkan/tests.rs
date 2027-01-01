@@ -1,4 +1,5 @@
 mod negotiation;
+mod ownership;
 
 use std::ffi::c_char;
 use std::ptr;
@@ -257,9 +258,19 @@ unsafe extern "C" fn create_device(
                 continue;
             };
             let family = family as u32;
-            let queues = [vk::DeviceQueueCreateInfo::default()
-                .queue_family_index(family)
-                .queue_priorities(&[1.0])];
+            let producer = if surface == vk::SurfaceKHR::null() {
+                ownership::producer_family(&families, family)
+            } else {
+                None
+            };
+            let queues: Vec<_> = std::iter::once(family)
+                .chain(producer)
+                .map(|index| {
+                    vk::DeviceQueueCreateInfo::default()
+                        .queue_family_index(index)
+                        .queue_priorities(&[1.0])
+                })
+                .collect();
             let device = wrapper(
                 gpu,
                 opaque,
@@ -267,6 +278,9 @@ unsafe extern "C" fn create_device(
             );
             if device == vk::Device::null() {
                 return false;
+            }
+            if surface == vk::SurfaceKHR::null() {
+                ownership::PRODUCER.set(Some((device, producer)));
             }
             let queue = Device::load(instance.fp_v1_0(), device).get_device_queue(family, 0);
             out.write(DeviceContext {
@@ -391,6 +405,7 @@ fn vulkan_negotiation_and_gpu_round_trip() {
         assert!(backend.prepare(hooks).is_err());
         assert_eq!(((*table).kind, (*table).version), (0, 5));
         round_trip(&backend, &*table, false);
+        ownership::round_trip(&backend, &*table);
     }
     drop(backend);
     assert_eq!(CALLS.load(Ordering::Relaxed), 121);
