@@ -5,7 +5,7 @@
 //! region, an exit) goes after the block, so that the usual way falls through.
 
 use crate::compiler::{Branch, LAST_CLOCK, Out, Way, describe};
-use crate::direct::unwanted;
+use crate::direct::{others, unwanted};
 use crate::host::Asm;
 use crate::ir::{Access, Arg, At, Bin, Block, Cond, Leave, Line, Next, Op, Retry};
 use crate::memory::Refused;
@@ -1584,10 +1584,7 @@ impl Emit<'_> {
                 self.a.bind(at);
             }
         }
-        let missed_again = self.try_other_region(miss);
-        for at in missed_again.into_iter().flatten() {
-            self.a.bind(at);
-        }
+        self.try_other_regions(miss);
         // Most need nothing else before they go on.
         let mode = miss.mode.filter(|&mode| mode != USUAL);
         if let (Some(live), None) = (miss.live, &miss.retry) {
@@ -1717,13 +1714,16 @@ impl Emit<'_> {
         })
     }
 
-    // Returns the branches for when that was no use either.
-    fn try_other_region(&mut self, miss: &Miss) -> [Option<Label>; 2] {
-        let access = &miss.access;
-        let other = access.region.map(|index| usize::from(index ^ 1));
-        match other.filter(|_| access.extra.is_some()) {
-            Some(index) => self.try_region(miss, index, miss.back),
-            None => [None; 2],
+    // Goes on after this if that was no use either.
+    fn try_other_regions(&mut self, miss: &Miss) {
+        let (Some(expected), Some(_)) = (miss.access.region, miss.access.extra) else {
+            return;
+        };
+        for index in others(self.layout, expected.into()) {
+            let missed = self.try_region(miss, index, miss.back);
+            for at in missed.into_iter().flatten() {
+                self.a.bind(at);
+            }
         }
     }
 

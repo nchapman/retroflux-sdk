@@ -93,7 +93,7 @@ Each needs a guest to test it, or a measurement that asks for it.
 | What | When |
 |---|---|
 | Doubles, 64-bit and vector values | With the first guest that uses them. Extend `Sym` with a type, not `u32` pairs |
-| Memory through a page table | When two masked regions plus `Machine` are measurably too slow, or a TLB needs it. Compare on whole frames. Masks should stay the fast path |
+| Memory through a page table | When three masked regions plus `Machine` are measurably too slow, or a TLB needs it. Compare on whole frames. Masks should stay the fast path |
 | Big-endian memory | With N64 |
 | Keeping blocks for code that is swapped in and out | When `Compiler::stats` shows the same blocks generated again. Until then, a core can leave out `CodeMap::wrote` if a write changes nothing |
 | Catching memory faults instead of checking addresses | Not planned. It needs signal handlers in a library that other frontends load |

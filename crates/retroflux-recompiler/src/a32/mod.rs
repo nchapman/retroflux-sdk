@@ -542,7 +542,13 @@ impl Asm {
         if region == 0 {
             return FIRST_REGION;
         }
-        self.e.ldr(FAR, SP, SECOND_REGION);
+        if region == 1 {
+            self.e.ldr(FAR, SP, SECOND_REGION);
+        } else {
+            let at = offset_of!(Runtime, regions) + region * size_of::<*mut u8>();
+            self.e.ldr(FAR, SP, RUNTIME);
+            self.e.ldr(FAR, FAR, at as u32);
+        }
         FAR
     }
 }

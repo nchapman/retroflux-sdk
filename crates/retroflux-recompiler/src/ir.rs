@@ -166,9 +166,9 @@ pub struct Access {
     /// The [`crate::Region`] this is expected to hit. Anything else, and
     /// every access without an expectation, calls the [`crate::Machine`].
     pub region: Option<u8>,
-    /// Try the other region too before that. Hitting either then takes so
-    /// many more cycles, or fewer.
-    pub extra: Option<[i8; 2]>,
+    /// Try the other regions too before that, in order. Hitting each then takes
+    /// so many more cycles, or fewer.
+    pub extra: Option<[i8; 3]>,
     /// Cycles since the start of the block.
     pub clock: u32,
     /// Passed to the machine unchanged, up to 255.
@@ -472,7 +472,7 @@ impl Block {
         let more = self.ops.iter().map(|op| match op {
             Op::Load(access, ..) | Op::Store(access, ..) => access
                 .extra
-                .map_or(0, |[a, b]| a.max(b).max(0).unsigned_abs().into()),
+                .map_or(0, |[a, b, c]| a.max(b).max(c).max(0).unsigned_abs().into()),
             Op::Fetch(line) => line.cycles.into(),
             _ => 0,
         });

@@ -243,7 +243,7 @@ fn a_store_over_any_part_of_its_block_is_refused() {
 }
 #[test]
 fn each_region_takes_its_own_time() {
-    for (address, want) in [(8, 10 + 3), (SCRATCH, 10 + 40)] {
+    for (address, want) in [(8, 10 + 3), (SCRATCH, 10 + 40), (THIRD, 10 + 60)] {
         for mut compiler in both(layout()) {
             let mut board = Board::new(&mut Random(1));
             board.registers[1] = address;
@@ -254,7 +254,7 @@ fn each_region_takes_its_own_time() {
                         builder.get(1),
                         false,
                         Access {
-                            extra: Some([3, 40]),
+                            extra: Some([3, 40, 60]),
                             ..plain(Some(0))
                         },
                     ),
@@ -505,14 +505,14 @@ fn blocks_reach_each_other_all_over_code_memory() {
 }
 
 #[test]
-fn exact_deadlines_count_the_slower_region() {
+fn exact_deadlines_count_the_slowest_region() {
     for mut compiler in both(Layout {
         exact: true,
         ..layout()
     }) {
-        for deadline in [12, 13, 49, 50, 51] {
+        for deadline in [12, 13, 49, 50, 69, 70, 71] {
             let mut board = Board::new(&mut Random(1));
-            board.registers[1] = SCRATCH;
+            board.registers[1] = THIRD;
             let left = compiler.run(&mut board, 0x100, 0, deadline, |_, builder| {
                 builder.set(
                     2,
@@ -520,7 +520,7 @@ fn exact_deadlines_count_the_slower_region() {
                         builder.get(1),
                         false,
                         Access {
-                            extra: Some([3, 40]),
+                            extra: Some([3, 40, 60]),
                             ..plain(Some(0))
                         },
                     ),
@@ -595,7 +595,7 @@ fn going_back_takes_back_a_charge() {
                 builder.get(1),
                 false,
                 Access {
-                    extra: Some([0, 0]),
+                    extra: Some([0; 3]),
                     ..plain(Some(0))
                 },
             );

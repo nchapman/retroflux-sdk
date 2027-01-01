@@ -3,7 +3,7 @@
 use super::*;
 
 // Around what matters: both ends of the memory and of its repetitions, code,
-// the other region, nothing, and what the board refuses.
+// the other regions, nothing, and what the board refuses.
 fn base(r: &mut Random) -> u32 {
     let around = [
         0,
@@ -14,9 +14,11 @@ fn base(r: &mut Random) -> u32 {
         SOURCE.start,
         SOURCE.end + 0x100,
         SCRATCH,
+        THIRD,
+        THIRD + THIRD_SIZE,
         DEVICE,
         FORBIDDEN,
-    ][r.below(10) as usize];
+    ][r.below(12) as usize];
     let odd = if r.below(8) == 0 { r.below(4) } else { 0 };
     around
         .wrapping_add(r.below(160) * 4)
@@ -37,14 +39,14 @@ fn block(r: &mut Random, builder: &Builder) {
         let adds = (r.below(reach) & !(width.bytes() - 1)).wrapping_sub(reach / 8 * 4);
         let address = bases[which].wrapping_add(Sym::Imm(adds));
         let rounds = at % 7 == 0;
-        let region = u8::from(r.below(4) == 0);
+        let region = [0, 0, 0, 1, 2][r.below(5) as usize];
         let access = || Access {
-            extra: (at % 3 != 0).then_some([1, 3]),
+            extra: (at % 3 != 0).then_some([1, 3, 6]),
             retry: Some(builder.retry(rounds, 0x2000 + at * 4, at, Some((9, value)))),
             ..access(width, Some(region), at)
         };
-        // Known to be in the region, in the other, or in neither.
-        let known = [0x40, SCRATCH + 8, DEVICE + 0x10][r.below(3) as usize];
+        // Known to be in the region, in another, or in none.
+        let known = [0x40, SCRATCH + 8, THIRD + 8, DEVICE + 0x10][r.below(4) as usize];
         match r.below(18) {
             16 => values.push(builder.load(Sym::Imm(known), false, access())),
             17 => builder.store(Sym::Imm(known), value, access()),
@@ -102,6 +104,7 @@ fn accesses_close_to_each_other_do_what_each_does_alone() {
             assert_eq!(actual.1.seen, expected.1.seen, "{listing}");
             assert!(actual.1.ram == expected.1.ram, "{listing}");
             assert!(actual.1.scratch == expected.1.scratch, "{listing}");
+            assert!(actual.1.third == expected.1.third, "{listing}");
         }
     }
 }

@@ -14,6 +14,7 @@ pub(crate) type Enter = unsafe extern "C" fn(*mut Runtime, usize);
 
 // Registers with one job throughout. Calls preserve them all.
 const REGISTERS: u32 = 19;
+// Of the first two. See `Asm::base`.
 const REGIONS: [u32; 2] = [20, 24];
 const BUDGET: W = W(21);
 const RUNTIME: u32 = 22;
@@ -64,6 +65,17 @@ fn condition(cond: Cond) -> Cc {
 const FURTHEST_PAIR: u32 = 63 * 4;
 
 impl Asm {
+    // Where a region's memory is. Few guests have a third, so it takes no
+    // register from the others.
+    fn base(&mut self, region: usize) -> u32 {
+        if let Some(&base) = REGIONS.get(region) {
+            return base;
+        }
+        let at = offset_of!(Runtime, regions) + region * size_of::<*mut u8>();
+        self.e.ldr_x(FAR, RUNTIME, at as u32);
+        FAR
+    }
+
     fn reg(&mut self, operand: Operand, scratch: W) -> W {
         match operand {
             Operand::Reg(r) if r.is_float() => {
@@ -526,7 +538,8 @@ impl Assembler for Asm {
     }
 
     fn prefetch(&mut self, region: usize) {
-        self.e.prefetch_at(REGIONS[region], T1);
+        let base = self.base(region);
+        self.e.prefetch_at(base, T1);
     }
 
     fn keep(&mut self, burst: &Burst, address: R, size: u32) -> Option<[Label; 4]> {
@@ -582,21 +595,22 @@ impl Assembler for Asm {
     }
 
     fn load(&mut self, d: R, region: usize, width: Width, signed: bool) {
+        let base = self.base(region);
         if d.is_float() {
-            return self.e.load_float_at(s(d), REGIONS[region], T1);
+            return self.e.load_float_at(s(d), base, T1);
         }
-        self.e
-            .load_at(w(d), REGIONS[region], T1, width.bytes(), signed);
+        self.e.load_at(w(d), base, T1, width.bytes(), signed);
     }
 
     fn store(&mut self, value: Operand, region: usize, width: Width) {
+        let base = self.base(region);
         if let (Operand::Reg(r), Width::Word) = (value, width)
             && r.is_float()
         {
-            return self.e.store_float_at(s(r), REGIONS[region], T1);
+            return self.e.store_float_at(s(r), base, T1);
         }
         let value = self.reg(value, T3);
-        self.e.store_at(value, REGIONS[region], T1, width.bytes());
+        self.e.store_at(value, base, T1, width.bytes());
     }
 
     fn stay(&mut self, base: R, (index, region): (usize, &Region), before: u32, code: bool) {
@@ -623,7 +637,10 @@ impl Assembler for Asm {
             cc = Cc::Eq;
         }
         let base = u32::from(base.0);
-        e.add_x_shifted(base, REGIONS[index], start.0, 0);
+        // This leaves the flags alone.
+        let from = self.base(index);
+        let e = &mut self.e;
+        e.add_x_shifted(base, from, start.0, 0);
         e.csel_x(base, base, ZERO.0, cc);
     }
 

@@ -10,5 +10,8 @@
   presentation, input devices, audio playback and save policy.
 - Exported cores that describe analog controls now advertise their pads without
   `Emulator::JOYPAD_PORTS`.
+- Recompiled code can reach a third `Region` directly. `Parts::regions` and
+  `Access::extra` now have three entries: leave the last one empty (`&mut []`) or
+  0 without one.
 
 See the [shared history before the split](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/CHANGELOG.md).
