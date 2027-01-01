@@ -51,9 +51,16 @@ class Profiles(unittest.TestCase):
         # The hexadecimal module ID and the symbol's base 62 ID are the same number.
         crate = next(iter(rust_symbols.crates("_RNvCs9nT4tT0mP9e_4core1f")))[1]
         text = pgo.neutral(profile((f"core.{crate:x}-cgu.0;_RNvCs9nT4tT0mP9e_4core1f", 5, 7)), set())
-        self.assertIn("core.0000000000000000-cgu.0;_RNvC4core1f\n", text)
+        self.assertIn("core.0-cgu.0;_RNvC4core1f\n", text)
         translated, kept = pgo.translate(text, {("core", pgo.DEPENDENCY): 0xab})
-        self.assertIn("core.00000000000000ab-cgu.0;_RNvCs2J_4core1f\n", translated)
+        # As rustc writes it: one ID in 16 starts with a zero, which it leaves out.
+        self.assertIn("core.ab-cgu.0;_RNvCs2J_4core1f\n", translated)
+        self.assertEqual(kept, 1)
+
+    def test_profiles_stored_with_padded_modules_still_work(self):
+        text = profile(("core.0000000000000000-cgu.0;_RNvC4core1f", 5, 7))
+        translated, kept = pgo.translate(text, {("core", pgo.DEPENDENCY): 0xab})
+        self.assertIn("core.ab-cgu.0;_RNvCs2J_4core1f\n", translated)
         self.assertEqual(kept, 1)
 
     def test_a_crate_with_two_versions_is_left_out(self):

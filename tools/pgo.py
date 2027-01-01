@@ -46,7 +46,7 @@ DEPENDENCY, STANDARD = 0, 1
 
 def rename(line, crate_id):
     """Replace every crate ID in one line of a text profile."""
-    line = MODULE.sub(lambda m: f"{m[1]}.{crate_id(m[1], int(m[2], 16)):016x}{m[3]}", line)
+    line = MODULE.sub(lambda m: f"{m[1]}.{crate_id(m[1], int(m[2], 16)):x}{m[3]}", line)
     return rust_symbols.SYMBOL.sub(lambda m: rust_symbols.rename(m[0], crate_id), line)
 
 
