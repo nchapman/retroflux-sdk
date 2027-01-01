@@ -291,7 +291,8 @@ def profiled(src):
 def renew(src, triple):
     path = profile_path(src, triple)
     if path != src / PROFILE:
-        return f"replace {path.relative_to(src)} with `pgo.py instrument` and `pgo.py import`"
+        scope = "" if path == src / own_profile(triple) else " --architecture"
+        return f"replace {path.relative_to(src)} with `pgo.py instrument` and `pgo.py import{scope}`"
     return "run `pgo.py record` (starter: `mise run pgo:record`)"
 
 
@@ -379,13 +380,12 @@ def check(src, env, work, triple=None, required=True):
     notice = "::notice::" if env.get("GITHUB_ACTIONS") else ""
     print(f"{notice}play profile: {kept:.1%} of its work matches the source for {triple}", flush=True)
     own = path == src / own_profile(triple)
-    recorded_here = path != src / PROFILE
     if not (required or own):
         return
     if named < NAMED:
         raise ValueError(f"only {named:.0%} of the play profile's work is named in {triple}: "
                          + renew(src, triple))
-    enough = CURRENT_OWN if recorded_here else CURRENT.get(architecture(triple), CURRENT_ELSEWHERE)
+    enough = CURRENT_OWN if path != src / PROFILE else CURRENT.get(architecture(triple), CURRENT_ELSEWHERE)
     if kept < enough:
         raise ValueError(f"the play profile is out of date: {renew(src, triple)}")
 

@@ -26,6 +26,7 @@ GENESIS = "retroflux-genesis"  # Original release tags
 MD = "retroflux-md"
 ARMV7 = "armv7-unknown-linux-gnueabihf"
 LINUX = "x86_64-unknown-linux-gnu"
+PROFILE_CHECK_ORDER = (LINUX, "aarch64-apple-darwin", "x86_64-pc-windows-msvc", binaries.ANDROID, ARMV7)
 PICO = "retroflux-pico"  # Original release tags
 P8 = "retroflux-p8"
 PSX = "retroflux-psx"
@@ -311,6 +312,20 @@ def armv7_env(env, sdk):
                 CARGO_ENCODED_RUSTFLAGS="\x1f".join([env["CARGO_ENCODED_RUSTFLAGS"], *flags]))
 
 
+def profile_checks(src):
+    """Map profiled targets to whether they must enforce the match threshold."""
+    # Each runner sees the same source archive, but builds only part of the
+    # release. Pick the first consumer of each file across the full matrix.
+    seen = set()
+    checks = {}
+    for triple in PROFILE_CHECK_ORDER:
+        path = pgo.profile_path(src, triple)
+        if path.is_file():
+            checks[triple] = path not in seen
+            seen.add(path)
+    return checks
+
+
 def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pgo=False):
     validate_source(src, output, product, version)
     src = src.resolve()
@@ -347,6 +362,7 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
     packages = ["--lib", "-p", product + "-libretro"]
     meta = tomllib.loads((src / "libretro/core-info.toml").read_text(encoding="utf-8"))
 
+    checks = profile_checks(src) if use_pgo else {}
     # Build native first. Cross builds borrow desktop metadata; never load them.
     for triple, target in targets.items():
         folder = work / target
@@ -357,14 +373,10 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
             build_env = armv7_env(env, miyoo_sdk)
         elif triple == binaries.ANDROID:
             build_env = binaries.android_env(env, tools)
-        if use_pgo and pgo.profile_path(src, triple).is_file():
+        if triple in checks:
             build_env = pgo.profile_env(build_env)
             profile = pgo.rustflags(src, triple, build_env, work)
-            # One target shows whether a profile is stale. Others may use less of it. Linux x86-64
-            # does so for the shared one too, and macOS only if x86-64 has its own.
-            apart = pgo.profile_path(src, LINUX) != src / pgo.PROFILE
-            required = target == "linux-x86_64" or (target == "macos-arm64" and apart)
-            pgo.check(src, build_env, work, triple, required=required)
+            pgo.check(src, build_env, work, triple, required=checks[triple])
             flags = "\x1f".join([build_env["CARGO_ENCODED_RUSTFLAGS"], *profile])
             build_env = dict(build_env, CARGO_ENCODED_RUSTFLAGS=flags)
         elif use_pgo:

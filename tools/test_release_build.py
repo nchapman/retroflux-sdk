@@ -1,6 +1,7 @@
 """Offline checks for vendored release builds and their distribution ZIPs."""
 
 from contextlib import ExitStack, redirect_stdout
+import gzip
 import hashlib
 from io import StringIO
 import os
@@ -405,6 +406,47 @@ class ReleaseTests(unittest.TestCase):
                                            "x86_64-unknown-linux-gnu"])
         self.assertEqual({call.args[3]: call.kwargs["required"] for call in check.call_args_list},
                          {triple: triple == "x86_64-unknown-linux-gnu" for triple in triples})
+
+    def test_overrides_move_each_check_to_the_next_consumer(self):
+        mac, windows = "aarch64-apple-darwin", "x86_64-pc-windows-msvc"
+        android = release.binaries.ANDROID
+        self.assertCountEqual(release.PROFILE_CHECK_ORDER, [*release.binaries.HOSTS, android, release.ARMV7])
+        self.assertEqual(release.profile_checks(self.src), {})
+        for name, required in (
+            ("pgo", {release.LINUX}),
+            ("pgo-aarch64", {release.LINUX, mac}),
+            ("pgo-x86_64", {release.LINUX, mac, release.ARMV7}),
+            (f"pgo-{release.LINUX}", {release.LINUX, mac, windows, release.ARMV7}),
+            (f"pgo-{mac}", {release.LINUX, mac, windows, android, release.ARMV7}),
+        ):
+            with self.subTest(adding=name):
+                self.write(f"libretro/{name}.txt.gz", "profile")
+                checks = release.profile_checks(self.src)
+                self.assertEqual({triple for triple, enforce in checks.items() if enforce}, required)
+
+    def test_stale_armv7_architecture_profile_rolls_back_the_release(self):
+        profile = release.pgo.HEADER + "changed\n# Func Hash:\n1\n# Num Counters:\n1\n# Counter Values:\n100\n\n"
+        (self.src / "libretro/pgo-armv7.txt.gz").write_bytes(gzip.compress(profile.encode()))
+        core = self.work / "tiny.so"
+        (self.work / "deps").mkdir()
+        (self.work / "deps/tiny.o").write_bytes(b"no matching counters")
+        symbols = "".join(f"0000 T retro_{name}\n" for name in release.binaries.EXPORTS)
+        with patch.object(release.pgo, "rustflags", return_value=["-Cprofile-use=play"]), \
+                patch.object(release.pgo, "instrumented", return_value=core), \
+                patch.object(release.pgo, "crate_ids", return_value={}):
+            with self.assertRaisesRegex(ValueError, "out of date.*pgo-armv7.txt.gz"):
+                self.build_psx(symbols, ["-Cprofile-use=play"], only=release.ARMV7)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_shared_profile_moves_to_android_when_desktop_targets_have_overrides(self):
+        for name in ("pgo", "pgo-x86_64", "pgo-aarch64-apple-darwin"):
+            self.write(f"libretro/{name}.txt.gz", "profile")
+        symbols = "".join(f"0000 T retro_{name}\n" for name in release.binaries.EXPORTS)
+        with patch.object(release.pgo, "rustflags", return_value=["-Cprofile-use=play"]), \
+                patch.object(release.pgo, "check") as check:
+            self.build_psx(symbols, ["-Cprofile-use=play"])
+        self.assertEqual({call.args[3]: call.kwargs["required"] for call in check.call_args_list},
+                         {release.LINUX: True, release.ARMV7: False, release.binaries.ANDROID: True})
 
     def test_stale_play_profile_stops_the_release(self):
         self.write("libretro/pgo.txt.gz", "profile")

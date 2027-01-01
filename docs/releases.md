@@ -81,9 +81,9 @@ The [local ZIP packager](core-packaging.md) does not publish or sign artifacts.
    `libretro/pgo-<target-triple>.txt.gz` first, then
    `libretro/pgo-<architecture>.txt.gz`, then `libretro/pgo.txt.gz`.
    Without a matching profile the job logs that target and builds it without PGO.
-   A stale target-specific profile fails the build, as does any stale profile
-   that Linux x86-64 uses. If x86-64 has its own, macOS ARM64 checks the
-   shared one.
+   The full release requires a [freshness check](pgo.md#keep-it-current)
+   on one representative target for every profile actually used. An override
+   moves responsibility for the previous profile to its next consumer, if any.
 3. [Verify the complete set](../tools/release_publish.py) and create
    `SHA256SUMS`. Distribute the reviewed
    corresponding source with the binaries. Never replace a published file with

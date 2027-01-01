@@ -204,7 +204,7 @@ class Core(unittest.TestCase):
         (self.src / "libretro/pgo-x86_64.txt.gz").write_bytes(gzip.compress(text.encode()))
         with patch.object(pgo, "instrumented", return_value=core), patch.object(pgo, "crate_ids", return_value={}):
             self.assertIn("80.0%", self.run_quietly(pgo.check, "x86_64-pc-windows-msvc", required=False))
-            with self.assertRaisesRegex(ValueError, "out of date.*pgo-x86_64.txt.gz.*instrument"):
+            with self.assertRaisesRegex(ValueError, "out of date.*pgo-x86_64.txt.gz.*instrument.*import --architecture"):
                 self.run_quietly(pgo.check, "x86_64-unknown-linux-gnu")
 
     def test_import_can_cover_an_architecture(self):

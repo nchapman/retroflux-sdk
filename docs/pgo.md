@@ -108,8 +108,9 @@ comes first, then its architecture's, then the shared one.
 
 Build with the same linker and CPU settings as a release; the source
 archive's `REBUILD.txt` lists them. Emulation is fine for recording,
-because a profile counts branches rather than time. Record both again when
-hot code changes: packaging also stops if a target's own profile is stale.
+because a profile counts branches rather than time. Refresh each affected
+profile when hot code changes. Use `--architecture` again when replacing an
+architecture profile.
 
 Instrumentation and profile use set fat LTO
 and one codegen unit for those builds only, so function names stay stable.
@@ -129,7 +130,15 @@ The percentage counts all recorded work, including functions that can no
 longer be named in the new build. A check requires at least 90% nameable
 work. Of the original total, at least 90% must match on ARM64 or for a
 profile recorded for that target or architecture; the shared threshold
-elsewhere is 75%. Opted-in releases enforce this on Linux x86-64 and for each
-target's own profile. If x86-64 has a profile of its own, macOS ARM64 checks
-the shared one. When comparing changes to hot code,
-record a profile for each side or build both without one.
+elsewhere is 75%.
+
+Opted-in releases enforce the match threshold once per profile in use.
+After resolving overrides, the first target using each file checks it, in
+this order: Linux x86-64, macOS ARM64, Windows x86-64, Android ARM64, Linux
+ARMv7. Other consumers still require 90% nameable work but only report the
+match percentage. For example, if Linux and Windows share `pgo-x86_64.txt.gz`,
+Linux checks it. If Linux has an exact-target override, Windows checks the
+architecture profile instead.
+
+When comparing changes to hot code, record a profile for each side or build
+both without one.
