@@ -421,6 +421,50 @@ software rendering. See the [original display integration](https://github.com/nc
 for windowed examples. Lab can compare an export against a software build
 without running either display path.
 
+### Importing hardware frames
+
+These are **loader** capabilities, not new SDK renderer declarations.
+Embedders and Lab use the same loader. Native SDK renderers and exports
+still use GL Core, GLES or the negotiated Vulkan queue.
+
+- **Desktop OpenGL:** On Linux, `HardwareApi::Auto` also accepts
+  `RETRO_HW_CONTEXT_OPENGL`. [libretro.h](../crates/retroflux-libretro-sys/libretro.h#L7110-L7122)
+  permits GL 2.x or newer compatibility GL. Our framebuffer path needs
+  3.3 or newer. We request and verify a non-forward-compatible EGL
+  compatibility profile, not just a `glBegin` address. As in
+  [RetroArch](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/runloop.c#L3767-L3783),
+  the desktop version fields apply to Core only. This doesn't change the
+  preferred API or relax an explicit Core, GLES, Vulkan or handheld policy.
+  macOS doesn't provide this compatibility profile.
+- **Vulkan views:** CPU readback, Linux external-FD transfer, Metal transfer
+  and Linux native presentation accept RGBA8 and BGRA8 UNORM/sRGB, plus
+  `A8B8G8R8_UNORM_PACK32` and `A8B8G8R8_SRGB_PACK32` on little-endian hosts.
+  They preserve encoded RGB and output opaque alpha. Raw copies support
+  identity RGB or a red/blue exchange. Native presentation samples a 2D
+  view, including its swizzles. A 32-bit texel size alone doesn't imply
+  support. Follow the [usage, layout and lifetime rules](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/libretro-common/include/libretro_vulkan.h#L315-L399),
+  including mutable format for 8-bit images.
+
+When another queue family owns an exclusive Vulkan image on the same
+device, supply a **fresh** `set_image` with binary wait semaphores. Before
+signaling, release to the frontend family. Match RetroArch's
+[acquire](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/gfx/drivers/vulkan.c#L19416-L19437)
+and [return release](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/gfx/drivers/vulkan.c#L21183-L21196):
+transfer [all color mips and layers](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/gfx/common/vulkan_common.h#L75-L93)
+with the declared layout unchanged on both barriers. This range is a
+frontend convention, not encoded in the ABI. The loader waits at
+`ALL_COMMANDS`, acquires, consumes or discards the image, restores any
+temporary copy layout and releases back before signaling reuse. `GENERAL`
+never transitions. Wait for retirement of the original sync index and
+perform the matching return acquire before reuse.
+
+Equal and ignored families need no transfer. Duplicates reuse retained
+output without replaying image waits. Don't release a new image for a
+duplicate. A distinct owner without effective core waits (including
+`set_command_buffers`), external/foreign family sentinels and stale
+transferred images aren't supported. Frontend display waits cannot
+substitute for a core release.
+
 ## Mapping the export onto real frontends
 
 Native hosts can select a device when configuring the first step. The exporter
@@ -523,6 +567,32 @@ Use the [pinned Vulkan ABI and independent probes](https://github.com/nchapman/r
   per run with the export's `oracle` feature. Its isolated test profile logged
   menu and audio driver initialization errors. This checks negotiation and
   frame delivery, not pixel or audio equivalence in RetroArch.
+
+### Live RetroArch smoke test
+
+On Linux Wayland, point the opt-in test at trusted desktop and GLES builds.
+Cache Cargo dependencies first. Each invocation builds release Pulse exports
+offline in a temporary target and launches RetroArch with separate temporary
+profiles, no content, no audio and driver switching enabled.
+
+```sh
+mise run sdk:graphics:retroarch -- --desktop /absolute/path/to/retroarch
+mise run sdk:graphics:retroarch -- --gles /absolute/path/to/retroarch-gles
+```
+
+The [probe](../tools/sdk-retroarch.py) checks driver and renderer logs,
+negotiation and the exact sequence of Pulse oracle hardware refreshes
+(default 30 per API; override with `--frames N`). A short trace, software
+fallback, frontend error, crash or timeout fails the run. This checks
+delivery, not pixel or audio parity. Use `sdk:graphics` for those comparisons.
+
+At [4e43908](https://github.com/libretro/RetroArch/tree/4e4390822b7833800dceb8ac7ee0899ad6e77669)
+on Intel Lunar Lake, Mesa 26.3.3, we observed 30 hardware refreshes each
+on GL Core 4.6 (`glcore`), Vulkan (negotiation v2) and all four GLES exports
+(`gl`, actual ES 3.2). Both builds used Wayland without X11. For GLES we
+disabled Vulkan and OpenGL 1 and enabled GLES through 3.2. An earlier run
+before disabling input and fast-forward frameskip delivered only 11 of 30
+GLES 3.2 refreshes. A frontend frame budget alone isn't evidence of delivery.
 
 ### External GLES observations
 

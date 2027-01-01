@@ -170,7 +170,13 @@ impl Vulkan {
 
     fn start_session(&mut self, context: Context) -> Result<(), String> {
         let readback = Readback::new(&context)?;
-        let shared = Arc::new(Shared::default());
+        // SAFETY: The physical device was validated against this instance.
+        let families = unsafe {
+            context
+                .instance()
+                .get_physical_device_queue_family_properties(context.gpu)
+        };
+        let shared = Arc::new(Shared::new(context.family, families.len() as u32));
         let interface = frame::interface(
             &context,
             self.entry.static_fn().get_instance_proc_addr,
@@ -286,6 +292,22 @@ impl Vulkan {
         self.finish(width, height, Some(pixels))
     }
 
+    // The callback cannot report rejection to the core. Return any pending
+    // ownership and signal reuse without publishing a new sync index. If
+    // transfer already took the frame, there is no work left to resubmit.
+    pub(super) fn reject_refresh(&self, reason: &'static str) -> Result<(), &'static str> {
+        let active = self.active.as_ref().ok_or(reason)?;
+        active.shared.refresh(false, |frame| {
+            if frame.has_work() {
+                active
+                    .readback
+                    .borrow()
+                    .submit(&active.context, &active.shared, frame)?;
+            }
+            Err(reason)
+        })
+    }
+
     pub(super) fn finish(
         &self,
         width: u32,
@@ -295,9 +317,12 @@ impl Vulkan {
         #[cfg(feature = "gpu")]
         self.output.borrow().check_read()?;
         let active = self.active.as_ref().ok_or("Vulkan frame before reset")?;
-        check_dimensions(width, height)?;
         active.shared.refresh(false, |frame| {
             let mut readback = active.readback.borrow_mut();
+            if let Err(error) = check_dimensions(width, height) {
+                readback.submit(&active.context, &active.shared, frame)?;
+                return Err(error);
+            }
             let Some(pixels) = pixels else {
                 return readback.finish_without_pixels(&active.context, &active.shared, frame);
             };

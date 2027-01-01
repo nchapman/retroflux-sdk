@@ -66,6 +66,8 @@ static LIBRARIES: LazyLock<Mutex<Libraries>> = LazyLock::new(Mutex::default);
 
 /// Linux desktop auto with GLES enabled probes Vulkan, GL Core, then GLES.
 /// Other desktop builds advertise GL Core and also accept Vulkan.
+/// Linux Auto also accepts legacy desktop GL on a 3.3+ compatibility
+/// context, without advertising it. GlCore never accepts a legacy request.
 /// Explicit selections restrict hardware negotiation, not software rendering.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HardwareApi {

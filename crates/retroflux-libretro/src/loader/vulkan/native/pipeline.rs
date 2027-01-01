@@ -65,7 +65,7 @@ pub(super) fn encode_mask(format: vk::Format, map: vk::ComponentMapping) -> u32 
     use vk::ComponentSwizzle as S;
     if !matches!(
         format,
-        vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB
+        vk::Format::R8G8B8A8_SRGB | vk::Format::B8G8R8A8_SRGB | vk::Format::A8B8G8R8_SRGB_PACK32
     ) {
         return 0;
     }
@@ -506,5 +506,11 @@ mod tests {
             .g(vk::ComponentSwizzle::B)
             .b(vk::ComponentSwizzle::ONE);
         assert_eq!(encode_mask(vk::Format::R8G8B8A8_SRGB, mixed), 2);
+        #[cfg(target_endian = "little")]
+        {
+            assert_eq!(encode_mask(vk::Format::A8B8G8R8_UNORM_PACK32, mixed), 0);
+            assert_eq!(encode_mask(vk::Format::A8B8G8R8_SRGB_PACK32, identity), 7);
+            assert_eq!(encode_mask(vk::Format::A8B8G8R8_SRGB_PACK32, mixed), 2);
+        }
     }
 }
