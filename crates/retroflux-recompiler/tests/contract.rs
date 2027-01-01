@@ -38,7 +38,7 @@ impl Machine for Board {
     fn parts(&mut self) -> Parts<'_> {
         Parts {
             registers: &mut self.regs,
-            regions: [&mut self.ram, &mut []],
+            regions: [&mut self.ram, &mut [], &mut []],
             code_map: &mut self.map,
         }
     }
@@ -420,7 +420,7 @@ fn this_test() -> std::process::Command {
     command
 }
 
-fn with_regions(places: [(u32, u32); 2]) {
+fn with_regions<const N: usize>(places: [(u32, u32); N]) {
     let regions = places.map(|(mask, value)| Region {
         mask,
         value,
@@ -442,6 +442,16 @@ fn regions_can_be_told_apart_by_any_bit_that_both_look_at() {
 #[should_panic(expected = "two regions share addresses")]
 fn regions_cannot_share_addresses() {
     with_regions([(0x8000_0000, 0), (0x4000_0000, 0)]);
+}
+
+#[test]
+#[should_panic(expected = "two regions share addresses")]
+fn a_third_region_cannot_share_addresses_either() {
+    with_regions([
+        (0xc000_0000, 0),
+        (0xc000_0000, 0x4000_0000),
+        (0x4000_0000, 0x4000_0000),
+    ]);
 }
 
 #[test]

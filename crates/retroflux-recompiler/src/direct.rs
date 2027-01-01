@@ -170,14 +170,13 @@ impl<M: Machine> Direct<'_, M> {
             return None;
         }
         let regions = &self.layout.regions;
-        let mut index = expected;
-        if !regions.get(index)?.contains(address) {
-            index ^= 1;
-            let other = access.extra.is_some() && computed;
-            if !other || !regions.get(index)?.contains(address) {
-                return None;
-            }
-        }
+        let index = if regions.get(expected)?.contains(address) {
+            expected
+        } else if access.extra.is_some() && computed {
+            others(self.layout, expected).find(|&index| regions[index].contains(address))?
+        } else {
+            return None;
+        };
         let offset = address & (regions[index].size - 1) & !(access.width.bytes() - 1);
         Some((index, offset as usize))
     }
@@ -287,6 +286,11 @@ impl<M: Machine> Direct<'_, M> {
 fn repeat(access: &Access) -> u32 {
     let leave = access.retry.map(|retry| retry.leave);
     leave.expect("only an access that can be repeated is refused")
+}
+
+/// The regions to try when an access is not where it was expected.
+pub(crate) fn others(layout: &Layout, expected: usize) -> impl Iterator<Item = usize> + use<> {
+    (0..layout.regions.len()).filter(move |&index| index != expected)
 }
 
 /// Bits that the address must not have for the block to do the access.

@@ -17,6 +17,9 @@ const LINES: usize = 4;
 // Region 1 starts here, and nothing at all is at `DEVICE`.
 const SCRATCH: u32 = 0x1f80_0000;
 const DEVICE: u32 = 0x4000_0000;
+// Region 2.
+const THIRD: u32 = 0x1000_0000;
+const THIRD_SIZE: u32 = 1 << 15;
 // The board refuses whatever is here.
 const FORBIDDEN: u32 = 0x5000_0000;
 // Repeats within the addresses of its region.
@@ -33,6 +36,7 @@ struct Board {
     registers: Vec<u32>,
     ram: Vec<u8>,
     scratch: Vec<u8>,
+    third: Vec<u8>,
     map: CodeMap,
     seen: Vec<(u64, u32, u32, u32)>,
     // Bursts that anybody sent.
@@ -95,6 +99,7 @@ impl Board {
                 .collect(),
             ram: (0..RAM).map(|_| r.next() as u8).collect(),
             scratch: (0..SCRATCH_SIZE).map(|_| r.next() as u8).collect(),
+            third: (0..THIRD_SIZE).map(|_| r.next() as u8).collect(),
             map: CodeMap::new(RAM as usize),
             seen: Vec::new(),
             received: 0,
@@ -109,6 +114,8 @@ impl Board {
             Some(&mut self.ram[offset & (RAM as usize - 1)..][..width as usize])
         } else if address & 0x7fff_fc00 == SCRATCH {
             Some(&mut self.scratch[offset & (SCRATCH_SIZE as usize - 1)..][..width as usize])
+        } else if address & 0x7ff0_0000 == THIRD {
+            Some(&mut self.third[offset & (THIRD_SIZE as usize - 1)..][..width as usize])
         } else {
             None
         }
@@ -193,7 +200,7 @@ impl Machine for Board {
     fn parts(&mut self) -> Parts<'_> {
         Parts {
             registers: &mut self.registers,
-            regions: [&mut self.ram, &mut self.scratch],
+            regions: [&mut self.ram, &mut self.scratch, &mut self.third],
             code_map: &mut self.map,
         }
     }
@@ -248,6 +255,12 @@ fn layout() -> Layout {
                 mask: 0x7fff_fc00,
                 value: SCRATCH,
                 size: SCRATCH_SIZE,
+                holds_code: false,
+            },
+            Region {
+                mask: 0x7ff0_0000,
+                value: THIRD,
+                size: THIRD_SIZE,
                 holds_code: false,
             },
         ],
@@ -333,7 +346,7 @@ fn access(width: Width, region: Option<u8>, clock: u32) -> Access {
         width,
         region,
         // Try both ways to miss.
-        extra: (clock & 1 == 0).then_some([0; 2]),
+        extra: (clock & 1 == 0).then_some([0; 3]),
         clock,
         note: 0xa5,
         retry: None,
@@ -359,13 +372,13 @@ impl<'b> Recording<'b> {
         (or, loads): (Again<Sym<'b>>, bool),
     ) -> Option<Access> {
         let known = address.known();
-        let home = |n| (0..2).find(|&i| layout().regions[i as usize].contains(n));
+        let home = |n| (0..3).find(|&i| layout().regions[i as usize].contains(n));
         if region.is_some() && or.rounds && loads && known.is_some_and(|n| home(n).is_none()) {
             self.0.interpret(or.target, at, Some(or.last));
             return None;
         }
         Some(Access {
-            extra: Some([0; 2]),
+            extra: Some([0; 3]),
             retry: Some(self.0.retry(or.rounds, or.target, at, Some(or.last))),
             ..access(
                 width,
@@ -680,8 +693,8 @@ fn program<I: Int>(r: &mut Random, stage: &mut impl Stage<I>, next: Option<u32>)
         let slot = r.below(SLOTS as u32) as usize;
         let width = [Width::Byte, Width::Half, Width::Word][r.below(3) as usize];
         // Where it is, and where it is expected. They can differ.
-        let place = [0, 0, 0x8000_0000, SCRATCH, DEVICE][r.below(5) as usize];
-        let region = [Some(0), Some(0), Some(1), None][r.below(4) as usize];
+        let place = [0, 0, 0x8000_0000, SCRATCH, THIRD, DEVICE][r.below(6) as usize];
+        let region = [Some(0), Some(0), Some(1), Some(2), None][r.below(5) as usize];
         let offset = a & I::constant(0x3ff & !(width.bytes() - 1));
         let known = r.below(6) == 0;
         let address = if known {
@@ -791,8 +804,15 @@ fn program<I: Int>(r: &mut Random, stage: &mut impl Stage<I>, next: Option<u32>)
 }
 
 #[test]
-fn an_access_can_try_the_other_region_first() {
-    for (region, address, moved) in [(0, SCRATCH + 8, 1), (1, 0x208, 0)] {
+fn an_access_can_try_the_other_regions_first() {
+    for (region, address, moved) in [
+        (0, SCRATCH + 8, 1),
+        (0, THIRD + 16, 2),
+        (1, 0x208, 0),
+        (1, THIRD + 16, 2),
+        (2, 0x208, 0),
+        (2, SCRATCH + 8, 1),
+    ] {
         let Some(mut compiler) = compiler() else {
             return;
         };
@@ -809,7 +829,7 @@ fn an_access_can_try_the_other_region_first() {
                 note: 0,
                 retry: None,
             };
-            let mut cycles = [40; 2];
+            let mut cycles = [40; 3];
             cycles[moved] = -3;
             builder.store(builder.get(1), builder.get(2), access(cycles));
             cycles[moved] = 4;
@@ -820,7 +840,11 @@ fn an_access_can_try_the_other_region_first() {
         });
         assert_eq!(left.now, 10 - 3 + 5);
         assert_eq!(board.registers[3], 0x1234_5678);
-        let memory = [&board.ram[0x208..0x20c], &board.scratch[8..12]][moved];
+        let memory = [
+            &board.ram[0x208..0x20c],
+            &board.scratch[8..12],
+            &board.third[16..20],
+        ][moved];
         assert_eq!(memory, 0x1234_5678u32.to_le_bytes());
     }
 }
@@ -912,6 +936,7 @@ fn blocks_compute_what_the_operations_say() {
         assert_eq!(actual.seen, expected.seen, "{listing}");
         assert!(actual.ram == expected.ram, "{listing}");
         assert!(actual.scratch == expected.scratch, "{listing}");
+        assert!(actual.third == expected.third, "{listing}");
     }
 }
 
@@ -970,6 +995,7 @@ fn blocks_that_go_to_each_other_compute_the_same() {
         assert_eq!(actual.seen, expected.seen, "round {round}");
         assert!(actual.ram == expected.ram, "round {round}");
         assert!(actual.scratch == expected.scratch, "round {round}");
+        assert!(actual.third == expected.third, "round {round}");
     }
 }
 
@@ -1858,7 +1884,7 @@ fn time_given_back_does_not_enter_a_changed_block() {
             builder.store(builder.get(1), Sym::Imm(0), ram);
             let cheap = Access {
                 region: Some(1),
-                extra: Some([-100, -100]),
+                extra: Some([-100; 3]),
                 ..ram
             };
             builder.set(4, builder.load(builder.get(2), false, cheap));
@@ -1979,7 +2005,7 @@ fn an_exact_block_never_ends_past_the_deadline() {
             // Takes 7 cycles, or as an access can be, 10.
             let left = compiler.run(&mut board, 0x100, 0, deadline, |_, builder| {
                 let slow = Access {
-                    extra: Some([3, -2]),
+                    extra: Some([3, -2, 0]),
                     ..access(Width::Word, Some(0), 0)
                 };
                 builder.set(2, builder.load(builder.get(1), false, slow));

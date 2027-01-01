@@ -78,7 +78,7 @@ impl Machine for Toy {
     fn parts(&mut self) -> Parts<'_> {
         Parts {
             registers: &mut self.regs,
-            regions: [&mut self.ram, &mut []],
+            regions: [&mut self.ram, &mut [], &mut []],
             code_map: &mut self.map,
         }
     }

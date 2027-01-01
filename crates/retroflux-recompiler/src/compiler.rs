@@ -18,7 +18,7 @@ use std::ffi::c_void;
 #[derive(Clone, Copy, Debug)]
 pub struct Region {
     /// Addresses belong to it if `address & mask == value`. No address can
-    /// belong to two regions. It has no bits below `size`.
+    /// belong to more than one region. It has no bits below `size`.
     pub mask: u32,
     /// See `mask`, which has every bit that is set here.
     pub value: u32,
@@ -144,7 +144,8 @@ pub struct Layout {
     /// Lines of the instruction cache, if blocks should time it with
     /// [`Builder::fetch`]. At most 512.
     pub lines: usize,
-    /// At most two. Put the busiest first. Only the first can hold code.
+    /// At most three. Put the busiest first: ARM64 and 32-bit ARM look up where
+    /// the third is each time. Only the first can hold code.
     pub regions: Vec<Region>,
     /// What generated code may keep for later, if anything.
     pub burst: Option<Burst>,
@@ -166,7 +167,7 @@ pub struct Parts<'a> {
     pub registers: &'a mut [u32],
     /// The memory behind each of `layout.regions`. Leave the rest empty, as
     /// with `&mut []`.
-    pub regions: [&'a mut [u8]; 2],
+    pub regions: [&'a mut [u8]; 3],
     /// Compiled words of the region that holds code.
     pub code_map: &'a mut CodeMap,
 }
@@ -356,11 +357,11 @@ pub(crate) struct Runtime {
     pub left: usize,
     machine: *mut c_void,
     pub registers: *mut u32,
-    pub regions: [*mut u8; 2],
+    pub regions: [*mut u8; 3],
     pub pages: *const u8,
     // Lengths of what these lead to.
     words: usize,
-    sizes: [usize; 2],
+    sizes: [usize; 3],
     // How much memory the pages stand for.
     follows: usize,
 }
@@ -995,7 +996,7 @@ impl Compiler {
     pub fn new(layout: Layout) -> Option<Self> {
         assert!(layout.slots <= 128, "too many registers");
         assert!(layout.lines <= 512, "too many lines");
-        assert!(layout.regions.len() <= 2, "too many regions");
+        assert!(layout.regions.len() <= 3, "too many regions");
         for (i, region) in layout.regions.iter().enumerate() {
             let least = if region.holds_code { 256 } else { 16 };
             assert!(region.size.is_power_of_two() && region.size >= least);
@@ -1008,9 +1009,15 @@ impl Compiler {
                 region.value & !region.mask == 0,
                 "a region that no address belongs to"
             );
+            for other in &layout.regions[..i] {
+                assert!(
+                    (region.value ^ other.value) & region.mask & other.mask != 0,
+                    "two regions share addresses"
+                );
+            }
         }
         if let Some(burst) = layout.burst {
-            let [first, from] = layout.regions[..] else {
+            let [first, from, ..] = layout.regions[..] else {
                 panic!("bursts come from a second region");
             };
             assert!(from.size >= 32, "no room for a burst");
@@ -1020,12 +1027,6 @@ impl Compiler {
             assert!(
                 (burst.value ^ first.value) & burst.mask & first.mask != 0,
                 "a burst from the first region"
-            );
-        }
-        if let [a, b] = layout.regions[..] {
-            assert!(
-                (a.value ^ b.value) & a.mask & b.mask != 0,
-                "two regions share addresses"
             );
         }
         let shortest = layout.shortest;
@@ -1166,10 +1167,10 @@ impl Compiler {
             left: 0,
             machine: std::ptr::null_mut(),
             registers: std::ptr::null_mut(),
-            regions: [std::ptr::null_mut(); 2],
+            regions: [std::ptr::null_mut(); 3],
             pages: std::ptr::null(),
             words: 0,
-            sizes: [0; 2],
+            sizes: [0; 3],
             follows: 0,
         };
         let mut is_first = true;

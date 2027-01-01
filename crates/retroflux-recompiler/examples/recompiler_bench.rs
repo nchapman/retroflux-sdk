@@ -15,6 +15,7 @@ const CODE: u32 = 0x1000;
 const STRIDE: u32 = 0x40;
 const BLOCKS: u32 = 64;
 const PAD: u32 = 0x1f80_0000;
+const THIRD: u32 = 0x1000_0000;
 const QUEUES: u32 = 0xe000_0000;
 const DEVICE: u32 = 0x8000_0000;
 /// Memory that does nothing else, but is no region.
@@ -137,6 +138,12 @@ const CASES: &[Case] = &[
     Case {
         name: "memory-other",
         block: memory_other,
+        ..USUAL
+    },
+    Case {
+        name: "memory-third",
+        layout: third,
+        block: memory_third,
         ..USUAL
     },
     Case {
@@ -315,6 +322,7 @@ struct Board {
     registers: Vec<u32>,
     ram: Vec<u8>,
     other: Vec<u8>,
+    third: Vec<u8>,
     map: CodeMap,
     receives: Receives,
     /// Of everything that devices got.
@@ -339,14 +347,20 @@ impl Board {
         for (n, slot) in registers[VECTOR..VECTOR + 12].iter_mut().enumerate() {
             *slot = (n as f32 + 1.).to_bits();
         }
-        let other = layout.regions.get(1).map_or(0, |region| region.size);
+        let size = |region| {
+            layout
+                .regions
+                .get(region)
+                .map_or(0, |found: &Region| found.size)
+        };
         Self {
             registers,
             // Any numbers do, and starting should not take long.
             ram: (0..RAM / 4)
                 .flat_map(|n: u32| n.wrapping_mul(0x9e37_79b9).to_le_bytes())
                 .collect(),
-            other: vec![0; other as usize],
+            other: vec![0; size(1) as usize],
+            third: vec![0; size(2) as usize],
             map: CodeMap::new(RAM as usize),
             receives: case.receives,
             seen: 0,
@@ -377,7 +391,7 @@ impl Board {
         let rest = [at.pc, now as u32, self.seen];
         let rest = self.registers.iter().chain(&rest);
         let rest: Vec<u8> = rest.flat_map(|word| word.to_le_bytes()).collect();
-        add(&rest, add(&self.other, add(&self.ram, 1)))
+        add(&rest, add(&self.third, add(&self.other, add(&self.ram, 1))))
     }
 }
 
@@ -386,7 +400,7 @@ impl Machine for Board {
     fn parts(&mut self) -> Parts<'_> {
         Parts {
             registers: &mut self.registers,
-            regions: [&mut self.ram, &mut self.other],
+            regions: [&mut self.ram, &mut self.other, &mut []],
             code_map: &mut self.map,
         }
     }
@@ -465,6 +479,30 @@ impl Machine for Simple {
     }
 }
 
+/// A machine with a third region. Others must not pay for that either.
+struct Third(Board);
+
+impl Machine for Third {
+    #[inline]
+    fn parts(&mut self) -> Parts<'_> {
+        let board = &mut self.0;
+        Parts {
+            registers: &mut board.registers,
+            regions: [&mut board.ram, &mut board.other, &mut board.third],
+            code_map: &mut board.map,
+        }
+    }
+    fn load(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, note: u8) -> Option<u32> {
+        self.0.load(clock, address, width, note)
+    }
+    fn store(&mut self, clock: &mut Clock<'_>, address: u32, width: u32, value: u32) -> Option<()> {
+        self.0.store(clock, address, width, value)
+    }
+    fn call(&mut self, clock: &mut Clock<'_>, id: u32, arg: u32) -> u32 {
+        self.0.call(clock, id, arg)
+    }
+}
+
 const SEND: u32 = 99;
 
 fn plain() -> Layout {
@@ -496,6 +534,17 @@ fn exact() -> Layout {
         exact: true,
         ..plain()
     }
+}
+
+fn third() -> Layout {
+    let mut layout = plain();
+    layout.regions.push(Region {
+        mask: !0xffff,
+        value: THIRD,
+        size: 1 << 16,
+        holds_code: false,
+    });
+    layout
 }
 
 /// RAM that is not at zero and repeats, so that finding it takes more.
@@ -781,11 +830,32 @@ fn memory_other(_: &Board, b: &Builder, pc: u32) {
         // As a stack in fast memory is, which nothing foresaw.
         let there = address & Sym::Imm(0x3fc) | Sym::Imm(PAD);
         let word = Access {
-            extra: Some([1, 0]),
+            extra: Some([1, 0, 0]),
             ..access(b, pc, Width::Word, 0)
         };
         let value = b.load(there, false, word);
         b.store(there ^ Sym::Imm(0x200), value.wrapping_add(address), word);
+        wander(b, address, n);
+    }
+    again(b, pc);
+}
+
+fn memory_third(_: &Board, b: &Builder, pc: u32) {
+    for n in 0..4 {
+        let slot = POINTERS + n as usize;
+        let address = b.get(slot);
+        let there = address & Sym::Imm(0xfffc) | Sym::Imm(THIRD);
+        // Expected there, and then not.
+        let word = |region| Access {
+            extra: Some([0; 3]),
+            ..access(b, pc, Width::Word, region)
+        };
+        let value = b.load(there, false, word(2));
+        b.store(
+            there ^ Sym::Imm(0x200),
+            value.wrapping_add(address),
+            word(0),
+        );
         wander(b, address, n);
     }
     again(b, pc);
@@ -989,6 +1059,15 @@ fn run(case: &Case, rounds: u32, patience: Patience) -> Option<(u64, Stats)> {
     if case.name.ends_with("-simple") {
         run_on(
             Simple(board),
+            |board| &mut board.0,
+            layout,
+            case,
+            rounds,
+            patience,
+        )
+    } else if layout.regions.len() > 2 {
+        run_on(
+            Third(board),
             |board| &mut board.0,
             layout,
             case,
