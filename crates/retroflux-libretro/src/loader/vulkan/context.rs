@@ -6,9 +6,7 @@ use std::ptr;
 use std::sync::Mutex;
 
 use ash::{Device, Entry, Instance, vk};
-#[cfg(feature = "vulkan")]
-use retroflux_core::graphics::VkFeatures;
-use retroflux_core::graphics::VkRequirements;
+use retroflux_core::graphics::{VkFeatures, VkRequirements};
 use retroflux_graphics::vulkan::select_features;
 
 use super::abi::{DestroyDevice, DeviceContext, Negotiation};
@@ -95,20 +93,42 @@ impl Context {
 
     // Check eligibility before SET_HW_RENDER commits. A later negotiated
     // instance may enumerate different devices, so filter that list too.
-    pub fn probe_accelerated(entry: &Entry) -> Result<(), String> {
-        let owner = InstanceOwner::new(entry, Negotiation::default(), &[])?;
-        owner.select_queue(&owner.devices(true)?).map(|_| ())
+    // Both libretro_vulkan.h (69a4f0e, 4e43908) and RetroArch's default
+    // device creation require GRAPHICS and COMPUTE on one queue.
+    pub fn probe(entry: &Entry, reject_software: bool) -> Result<(), String> {
+        let owner = InstanceOwner::new(entry, Negotiation::default(), &[], vk::API_VERSION_1_0)?;
+        owner
+            .select_queue(
+                &owner.devices(reject_software)?,
+                VkRequirements::GRAPHICS_COMPUTE,
+            )
+            .map(|_| ())
     }
 
-    pub fn new(
-        entry: &Entry,
-        hooks: Negotiation,
-        reject_software: bool,
-        requirements: VkRequirements,
-    ) -> Result<Self, String> {
-        let owner = InstanceOwner::new(entry, hooks, &[])?;
+    pub fn new(entry: &Entry, hooks: Negotiation, reject_software: bool) -> Result<Self, String> {
+        let owner = InstanceOwner::new(entry, hooks, &[], vk::API_VERSION_1_0)?;
         let devices = owner.devices(reject_software)?;
-        let queue = owner.select_queue(&devices)?;
+        let requirements = VkRequirements::GRAPHICS_COMPUTE;
+        let queue = owner.select_queue(&devices, requirements)?;
+        Self::with_queue(entry, hooks, owner, &devices, queue, requirements)
+    }
+
+    #[cfg(any(feature = "vulkan", test))]
+    pub fn offscreen(entry: &Entry, requirements: VkRequirements) -> Result<Self, String> {
+        // The SDK promises Vulkan 1.1, unlike a legacy libretro import. The
+        // instance version says nothing about each enumerated device's API.
+        let hooks = Negotiation::default();
+        let owner = InstanceOwner::new(entry, hooks, &[], vk::API_VERSION_1_1)?;
+        let mut devices = owner.devices(false)?;
+        devices.retain(|&gpu| {
+            // SAFETY: Enumerated from this live instance.
+            let properties = unsafe { owner.instance.get_physical_device_properties(gpu) };
+            properties.api_version >= vk::API_VERSION_1_1
+        });
+        if devices.is_empty() {
+            return Err("no Vulkan 1.1 physical device available".into());
+        }
+        let queue = owner.select_queue(&devices, requirements)?;
         Self::with_queue(entry, hooks, owner, &devices, queue, requirements)
     }
 
@@ -194,7 +214,10 @@ impl Context {
                     .instance()
                     .get_physical_device_queue_family_properties(raw.gpu)
             };
-            if !families.get(raw.family as usize).is_some_and(usable) {
+            if !families
+                .get(raw.family as usize)
+                .is_some_and(|family| usable(family, VkRequirements::GRAPHICS_COMPUTE))
+            {
                 return Err("core supplied an incompatible Vulkan queue family".into());
             }
             #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -225,8 +248,10 @@ impl Context {
         if let Some((_, features)) = &selection {
             info = info.enabled_features(features);
         }
-        // SAFETY: Request queue zero of a supported family and only supported features.
-        let device = unsafe { request.make_device(gpu, &info) }
+        let mut enabled = selection.map_or(VkFeatures::NONE, |(enabled, _)| enabled);
+        // SAFETY: Queue zero belongs to this family. Only the SDK requests
+        // features here, and all its grants are optional.
+        let device = unsafe { request.make_device_with_grants(gpu, &info, &mut enabled) }
             .map_err(|e| format!("creating Vulkan device: {e}"))?;
         // SAFETY: The queue was requested at device creation above.
         let queue = unsafe { device.get_device_queue(family, 0) };
@@ -237,16 +262,15 @@ impl Context {
             queue,
             family,
             #[cfg(feature = "vulkan")]
-            features: selection.map_or(VkFeatures::NONE, |(enabled, _)| enabled),
+            features: enabled,
         })
     }
 }
 
-fn usable(properties: &vk::QueueFamilyProperties) -> bool {
+fn usable(properties: &vk::QueueFamilyProperties, requirements: VkRequirements) -> bool {
     properties.queue_count > 0
-        && properties
-            .queue_flags
-            .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
+        && properties.queue_flags.contains(vk::QueueFlags::GRAPHICS)
+        && (!requirements.compute || properties.queue_flags.contains(vk::QueueFlags::COMPUTE))
 }
 
 impl InstanceOwner {
@@ -262,11 +286,11 @@ impl InstanceOwner {
             .iter()
             .map(|name| name.as_c_str())
             .collect::<Vec<_>>();
-        let mut owner = Self::new(entry, hooks, &names)?;
+        let mut owner = Self::new(entry, hooks, &names, vk::API_VERSION_1_0)?;
         let devices = owner.devices(reject_software || window.handheld_surface().is_some())?;
         let Some(host) = window.handheld_surface() else {
             owner.surface = Some(surface::Surface::wayland(entry, &owner.instance, window)?);
-            let queue = owner.select_queue(&devices)?;
+            let queue = owner.select_queue(&devices, VkRequirements::GRAPHICS_COMPUTE)?;
             return Ok((owner, surface::Candidates { devices, queue }));
         };
         let direct = names.contains(&ash::khr::display::NAME);
@@ -285,7 +309,7 @@ impl InstanceOwner {
                     handle,
                 )?);
             }
-            let (_, family) = owner.select_queue(&[gpu])?;
+            let (_, family) = owner.select_queue(&[gpu], VkRequirements::GRAPHICS_COMPUTE)?;
             owner
                 .surface
                 .as_ref()
@@ -325,6 +349,7 @@ impl InstanceOwner {
     fn select_queue(
         &self,
         devices: &[vk::PhysicalDevice],
+        requirements: VkRequirements,
     ) -> Result<(vk::PhysicalDevice, u32), String> {
         for &gpu in devices {
             // SAFETY: The device was enumerated from this instance.
@@ -346,7 +371,7 @@ impl InstanceOwner {
                 }
             }
             for (family, properties) in families.iter().enumerate() {
-                if !usable(properties) {
+                if !usable(properties, requirements) {
                     continue;
                 }
                 let family = family as u32;
@@ -365,10 +390,19 @@ impl InstanceOwner {
                     .into(),
             );
         }
-        Err("no Vulkan graphics and compute queue".into())
+        if requirements.compute {
+            Err("no Vulkan graphics and compute queue".into())
+        } else {
+            Err("no Vulkan graphics queue".into())
+        }
     }
 
-    fn new(entry: &Entry, hooks: Negotiation, extensions: &[&CStr]) -> Result<Self, String> {
+    fn new(
+        entry: &Entry,
+        hooks: Negotiation,
+        extensions: &[&CStr],
+        minimum: u32,
+    ) -> Result<Self, String> {
         // SAFETY: A negotiated callback returns a borrowed description valid
         // through device creation. Legacy cores may omit it or return NULL.
         let app = hooks
@@ -391,11 +425,14 @@ impl InstanceOwner {
             // It also provides device IDs and the instance dependencies of
             // both Linux FD sharing and the macOS portability subset.
             // SAFETY: The loader is live; a 1.0 loader returns None.
-            if unsafe { entry.try_enumerate_instance_version() }
+            let loader = unsafe { entry.try_enumerate_instance_version() }
                 .ok()
                 .flatten()
-                >= Some(vk::API_VERSION_1_1)
-            {
+                .unwrap_or(vk::API_VERSION_1_0);
+            if loader < minimum {
+                return Err("SDK offscreen rendering requires a Vulkan 1.1 loader".into());
+            }
+            if loader >= vk::API_VERSION_1_1 {
                 app.api_version = app.api_version.max(vk::API_VERSION_1_1);
             }
             app
@@ -729,45 +766,71 @@ impl DeviceRequest {
         gpu: vk::PhysicalDevice,
         info: &vk::DeviceCreateInfo<'_>,
     ) -> Result<Device, vk::Result> {
-        // SAFETY: The caller lends all names, queue infos and feature chains through creation.
-        unsafe {
-            let required = self.extensions(gpu)?;
-            if required.is_empty() {
-                return self.instance.create_device(gpu, info, None);
+        let mut grants = VkFeatures::NONE;
+        // SAFETY: Forward live inputs unchanged; core features are never optional.
+        unsafe { self.make_device_with_grants(gpu, info, &mut grants) }
+    }
+
+    unsafe fn make_device_with_grants(
+        &self,
+        gpu: vk::PhysicalDevice,
+        info: &vk::DeviceCreateInfo<'_>,
+        grants: &mut VkFeatures,
+    ) -> Result<Device, vk::Result> {
+        let required = self.extensions(gpu)?;
+        #[cfg(feature = "gpu")]
+        let mut required = required;
+        let mut info = *info;
+        // Each retry removes one optional input permanently. Never replay
+        // negotiation or restore a failed transport on a feature retry.
+        loop {
+            // SAFETY: The caller lends all names, queue infos and feature chains
+            // through creation. Only the SDK can offer optional pEnabledFeatures.
+            let result = unsafe {
+                if required.is_empty() {
+                    self.instance.create_device(gpu, &info, None)
+                } else {
+                    let names = extend_names(
+                        info.pp_enabled_extension_names,
+                        info.enabled_extension_count,
+                        required,
+                    )?;
+                    self.instance
+                        .create_device(gpu, &info.enabled_extension_names(&names), None)
+                }
+            };
+            match result {
+                Ok(device) => {
+                    #[cfg(all(target_os = "linux", feature = "gpu"))]
+                    if let Some(created) = &self.native {
+                        // SAFETY: The successfully created device used these queue infos.
+                        *created.lock().unwrap_or_else(|e| e.into_inner()) =
+                            unsafe { surface::CreatedDevice::record(gpu, &device, &info) };
+                    }
+                    return Ok(device);
+                }
+                Err(vk::Result::ERROR_FEATURE_NOT_PRESENT) if !grants.is_empty() => {
+                    *grants = VkFeatures::NONE;
+                    info.p_enabled_features = ptr::null();
+                }
+                Err(
+                    error @ (vk::Result::ERROR_DEVICE_LOST
+                    | vk::Result::ERROR_OUT_OF_HOST_MEMORY
+                    | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+                    | vk::Result::ERROR_FEATURE_NOT_PRESENT),
+                ) => return Err(error),
+                #[cfg(all(target_os = "macos", feature = "gpu"))]
+                Err(_) if required.last() == Some(&ash::ext::metal_objects::NAME) => {
+                    // Keep portability and all core-supplied extensions.
+                    required = &required[..required.len() - 1];
+                }
+                #[cfg(all(target_os = "linux", feature = "gpu"))]
+                Err(_) if self.native.is_none() && !required.is_empty() => {
+                    // Only FD sharing is optional, never a native swapchain.
+                    required = &[];
+                }
+                Err(error) => return Err(error),
             }
-            let names = extend_names(
-                info.pp_enabled_extension_names,
-                info.enabled_extension_count,
-                required,
-            )?;
-            let extended = (*info).enabled_extension_names(&names);
-            let device = self.instance.create_device(gpu, &extended, None);
-            #[cfg(all(target_os = "macos", feature = "gpu"))]
-            if device.is_err() && required.last() == Some(&ash::ext::metal_objects::NAME) {
-                // Sharing is optional; retain portability and every core request.
-                let fallback = extend_names(
-                    info.pp_enabled_extension_names,
-                    info.enabled_extension_count,
-                    &required[..required.len() - 1],
-                )?;
-                return self.instance.create_device(
-                    gpu,
-                    &(*info).enabled_extension_names(&fallback),
-                    None,
-                );
-            }
-            #[cfg(all(target_os = "linux", feature = "gpu"))]
-            if let Some(created) = &self.native {
-                let device = device?;
-                *created.lock().unwrap_or_else(|e| e.into_inner()) =
-                    surface::CreatedDevice::record(gpu, &device, info);
-                return Ok(device);
-            } else if device.is_err() {
-                // Only Linux offscreen FD sharing is optional. Never retry
-                // without a required swapchain or portability extension.
-                return self.instance.create_device(gpu, info, None);
-            }
-            device
         }
     }
 }

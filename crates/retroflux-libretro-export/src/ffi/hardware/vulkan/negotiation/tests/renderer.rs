@@ -50,7 +50,7 @@ impl Renderer<VkContext, ()> for Probe {
     }
 }
 
-fn observed(device: &DeviceContext) -> VkFeatures {
+fn try_reset(device: &DeviceContext) -> Result<(), GraphicsError> {
     let api = sys::vulkan::Interface {
         instance: vk::Instance::from_raw(5),
         gpu: device.gpu,
@@ -62,7 +62,11 @@ fn observed(device: &DeviceContext) -> VkFeatures {
         ..frontend()
     };
     let video = Renderers::<()>::new().with::<VkContext, Probe>().video();
-    reset(&api, video, Probe::REQUIREMENTS);
+    reset(&api, video, Probe::REQUIREMENTS)
+}
+
+fn observed(device: &DeviceContext) -> VkFeatures {
+    try_reset(device).unwrap();
     OBSERVED.take().expect("the renderer was created")
 }
 
@@ -93,4 +97,45 @@ fn renderer_sees_only_the_current_devices_grants_after_reset() {
     // In a fresh load the frontend keeps its own device instead of negotiating.
     offer(decline, Probe::REQUIREMENTS);
     assert!(observed(&next).is_empty());
+}
+
+#[test]
+fn reset_requires_the_frame_and_cleanup_commands_before_renderer_creation() {
+    let _guard = exclusive();
+    let device = v2(GOOD, 0).unwrap();
+    for name in INSTANCE_FRAME_COMMANDS
+        .iter()
+        .chain(DEVICE_FRAME_COMMANDS)
+        .copied()
+        .chain([
+            c"vkQueueSubmit",
+            c"vkQueueWaitIdle",
+            c"vkGetPhysicalDeviceFormatProperties",
+            c"vkGetPhysicalDeviceQueueFamilyProperties",
+            c"vkGetPhysicalDeviceProperties",
+        ])
+    {
+        MISSING.set(name.to_bytes());
+        let error = try_reset(&device).unwrap_err();
+        assert!(
+            error.to_string().contains(name.to_str().unwrap()),
+            "{error}"
+        );
+        assert!(OBSERVED.take().is_none());
+    }
+}
+
+#[test]
+fn reset_rejects_a_legacy_frontend_device_without_negotiation() {
+    let _guard = exclusive();
+    OLD.set(GOOD);
+    let device = DeviceContext {
+        gpu: vk::PhysicalDevice::from_raw(GOOD),
+        device: vk::Device::from_raw(DEVICE),
+        queue: vk::Queue::from_raw(110),
+        family: 1,
+        ..Default::default()
+    };
+    assert!(try_reset(&device).unwrap_err().to_string().contains("1.1"));
+    assert!(OBSERVED.take().is_none());
 }

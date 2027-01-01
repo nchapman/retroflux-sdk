@@ -93,26 +93,29 @@ pub(super) fn create(
     let context = unsafe {
         // ash uses aborting stubs for unresolved commands. Reject a broken
         // resolver before querying capabilities or creating renderer state.
-        for name in [
-            c"vkGetPhysicalDeviceQueueFamilyProperties",
-            c"vkGetPhysicalDeviceFormatProperties",
-        ] {
-            if (api.instance_proc)(api.instance, name.as_ptr()).is_none() {
-                return Err(format!("missing Vulkan command {name:?}").into());
-            }
-        }
-        for name in [c"vkQueueWaitIdle", c"vkQueueSubmit"] {
-            if (api.device_proc)(api.device, name.as_ptr()).is_none() {
-                return Err(format!("missing Vulkan command {name:?}").into());
-            }
-        }
+        let mut missing = None;
         let instance = ash::Instance::load_with(
             |name| {
-                (api.instance_proc)(api.instance, name.as_ptr())
-                    .map_or(ptr::null(), |p| p as *const _)
+                let address = (api.instance_proc)(api.instance, name.as_ptr());
+                if address.is_none()
+                    && matches!(
+                        name.to_bytes(),
+                        b"vkGetPhysicalDeviceQueueFamilyProperties"
+                            | b"vkGetPhysicalDeviceProperties"
+                            | b"vkGetPhysicalDeviceFormatProperties"
+                            | b"vkGetPhysicalDeviceImageFormatProperties"
+                            | b"vkGetPhysicalDeviceMemoryProperties"
+                    )
+                {
+                    missing.get_or_insert_with(|| format!("missing Vulkan command {name:?}"));
+                }
+                address.map_or(ptr::null(), |p| p as *const _)
             },
             api.instance,
         );
+        if let Some(error) = missing {
+            return Err(error.into());
+        }
         let format = instance.get_physical_device_format_properties(api.gpu, FORMAT);
         if !format.optimal_tiling_features.contains(
             vk::FormatFeatureFlags::COLOR_ATTACHMENT
@@ -123,10 +126,40 @@ pub(super) fn create(
         }
         let device = ash::Device::load_with(
             |name| {
-                (api.device_proc)(api.device, name.as_ptr()).map_or(ptr::null(), |p| p as *const _)
+                let address = (api.device_proc)(api.device, name.as_ptr());
+                // VkContext owns output allocation, recording and retirement.
+                // Commands specific to a renderer are its responsibility.
+                if address.is_none()
+                    && matches!(
+                        name.to_bytes(),
+                        b"vkQueueWaitIdle"
+                            | b"vkQueueSubmit"
+                            | b"vkCreateImage"
+                            | b"vkGetImageMemoryRequirements"
+                            | b"vkAllocateMemory"
+                            | b"vkBindImageMemory"
+                            | b"vkCreateImageView"
+                            | b"vkCreateCommandPool"
+                            | b"vkAllocateCommandBuffers"
+                            | b"vkResetCommandPool"
+                            | b"vkBeginCommandBuffer"
+                            | b"vkCmdPipelineBarrier"
+                            | b"vkEndCommandBuffer"
+                            | b"vkDestroyCommandPool"
+                            | b"vkDestroyImageView"
+                            | b"vkDestroyImage"
+                            | b"vkFreeMemory"
+                    )
+                {
+                    missing.get_or_insert_with(|| format!("missing Vulkan command {name:?}"));
+                }
+                address.map_or(ptr::null(), |p| p as *const _)
             },
             api.device,
         );
+        if let Some(error) = missing {
+            return Err(error.into());
+        }
         VkContext::new(
             instance,
             api.gpu,
@@ -371,13 +404,17 @@ mod tests {
         }
     }
 
-    pub(super) fn reset(api: &Interface, video: Video, requirements: VkRequirements) {
+    pub(super) fn reset(
+        api: &Interface,
+        video: Video,
+        requirements: VkRequirements,
+    ) -> Result<(), GraphicsError> {
         let mut cb = Callbacks::default();
         cb.environment = Some(environment);
         RAW.set(api);
         let result = create(video, requirements, &cb);
         RAW.set(ptr::null());
-        result.unwrap();
+        result.map(|_| ())
     }
 
     #[test]
@@ -399,7 +436,7 @@ mod tests {
                 .err()
                 .unwrap()
                 .to_string()
-                .contains("vkGetPhysicalDeviceQueueFamilyProperties")
+                .contains("missing Vulkan command")
         );
         assert_eq!(acquire(&api).unwrap(), 31);
         SLOT.set(1);
