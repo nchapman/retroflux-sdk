@@ -12,9 +12,14 @@ use std::{collections::BTreeMap, marker::PhantomData, rc::Rc};
 
 pub use ash;
 use ash::{Device, Instance, vk};
-use retroflux_core::graphics::{Api, Backend, Generation, GraphicsError, VkRequirements};
+use retroflux_core::graphics::{
+    Api, Backend, Generation, GraphicsError, VkFeatures, VkRequirements,
+};
 
 use crate::Acceleration;
+
+mod features;
+pub use features::select_features;
 
 /// Classify the selected physical device, not the presentation surface.
 pub fn acceleration(properties: &vk::PhysicalDeviceProperties) -> Acceleration {
@@ -111,6 +116,7 @@ pub struct VkContext {
     physical: vk::PhysicalDevice,
     device: Device,
     family: u32,
+    features: VkFeatures,
     submit: Box<Submit>,
     slots: BTreeMap<u32, Slot>,
     recording: Option<u32>,
@@ -150,12 +156,35 @@ impl VkContext {
             physical,
             device,
             family,
+            features: VkFeatures::NONE,
             submit: Box::new(submit),
             slots: BTreeMap::new(),
             recording: None,
             replaced: None,
             _owner: PhantomData,
         })
+    }
+
+    /// Report the renderer's negotiated subset. Leave empty for a borrowed
+    /// device whose creation flags are unknown.
+    ///
+    /// # Safety
+    /// Only report requested features known to be enabled on this logical
+    /// device. Physical device support alone is insufficient.
+    pub unsafe fn with_enabled_features(mut self, features: VkFeatures) -> Self {
+        self.features = features;
+        self
+    }
+
+    /// Optional features available to this renderer for this generation.
+    pub fn enabled_features(&self) -> VkFeatures {
+        self.features
+    }
+
+    /// Whether samplers may set `anisotropyEnable`. Always false unless the
+    /// renderer's requirements asked for it.
+    pub fn sampler_anisotropy(&self) -> bool {
+        self.features.contains(VkFeatures::SAMPLER_ANISOTROPY)
     }
 
     /// Submit intermediate work on the host's graphics queue without presenting.

@@ -362,7 +362,7 @@ impl Environment {
                         return true;
                     }
                     if self.api.allows_vulkan()
-                        && let Some(hooks) = super::vulkan::Negotiation::read(data)
+                        && let Some(hooks) = super::vulkan::read_negotiation(data)
                     {
                         self.negotiation = hooks;
                         return true;

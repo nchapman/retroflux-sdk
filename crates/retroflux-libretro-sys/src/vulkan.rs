@@ -3,7 +3,10 @@
 //! These declarations describe a live, fully populated host interface.
 
 use ash::vk;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
+
+/// Zero in both interface type enums. This is not `retro_hw_context_type`.
+pub const VULKAN: u32 = 0;
 
 #[repr(C)]
 pub struct Image<'a> {
@@ -34,4 +37,74 @@ pub struct Interface {
     pub lock_queue: unsafe extern "C" fn(*mut c_void),
     pub unlock_queue: unsafe extern "C" fn(*mut c_void),
     pub set_signal_semaphore: unsafe extern "C" fn(*mut c_void, vk::Semaphore),
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct DeviceContext {
+    pub gpu: vk::PhysicalDevice,
+    pub device: vk::Device,
+    pub queue: vk::Queue,
+    pub family: u32,
+    pub presentation_queue: vk::Queue,
+    pub presentation_family: u32,
+}
+
+pub type CreateDevice = unsafe extern "C" fn(
+    *mut DeviceContext,
+    vk::Instance,
+    vk::PhysicalDevice,
+    vk::SurfaceKHR,
+    vk::PFN_vkGetInstanceProcAddr,
+    *const *const c_char,
+    u32,
+    *const *const c_char,
+    u32,
+    *const vk::PhysicalDeviceFeatures,
+) -> bool;
+
+pub type DestroyDevice = unsafe extern "C" fn();
+
+pub type InstanceWrapper =
+    unsafe extern "C" fn(*mut c_void, *const vk::InstanceCreateInfo<'_>) -> vk::Instance;
+pub type CreateInstance = unsafe extern "C" fn(
+    vk::PFN_vkGetInstanceProcAddr,
+    *const vk::ApplicationInfo<'_>,
+    InstanceWrapper,
+    *mut c_void,
+) -> vk::Instance;
+
+pub type DeviceWrapper = unsafe extern "C" fn(
+    vk::PhysicalDevice,
+    *mut c_void,
+    *const vk::DeviceCreateInfo<'_>,
+) -> vk::Device;
+pub type CreateDevice2 = unsafe extern "C" fn(
+    *mut DeviceContext,
+    vk::Instance,
+    vk::PhysicalDevice,
+    vk::SurfaceKHR,
+    vk::PFN_vkGetInstanceProcAddr,
+    DeviceWrapper,
+    *mut c_void,
+) -> bool;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct NegotiationV1 {
+    pub kind: u32,
+    pub version: u32,
+    // The raw pointer is borrowed only through device creation. No Rust
+    // reference to the application's strings or extension chain escapes.
+    pub application: Option<unsafe extern "C" fn() -> *const vk::ApplicationInfo<'static>>,
+    pub create_device: Option<CreateDevice>,
+    pub destroy_device: Option<DestroyDevice>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Negotiation {
+    pub base: NegotiationV1,
+    pub create_instance: Option<CreateInstance>,
+    pub create_device2: Option<CreateDevice2>,
 }

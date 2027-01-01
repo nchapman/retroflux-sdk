@@ -6,6 +6,10 @@ use std::ptr;
 use std::sync::Mutex;
 
 use ash::{Device, Entry, Instance, vk};
+#[cfg(feature = "vulkan")]
+use retroflux_core::graphics::VkFeatures;
+use retroflux_core::graphics::VkRequirements;
+use retroflux_graphics::vulkan::select_features;
 
 use super::abi::{DestroyDevice, DeviceContext, Negotiation};
 
@@ -20,6 +24,9 @@ pub(super) struct Context {
     pub gpu: vk::PhysicalDevice,
     pub queue: vk::Queue,
     pub family: u32,
+    /// Known only for a device of our own, not for one that a core made.
+    #[cfg(feature = "vulkan")]
+    pub features: VkFeatures,
 }
 
 // Also guards partial initialization: a v2 core may have allocated instance
@@ -93,11 +100,16 @@ impl Context {
         owner.select_queue(&owner.devices(true)?).map(|_| ())
     }
 
-    pub fn new(entry: &Entry, hooks: Negotiation, reject_software: bool) -> Result<Self, String> {
+    pub fn new(
+        entry: &Entry,
+        hooks: Negotiation,
+        reject_software: bool,
+        requirements: VkRequirements,
+    ) -> Result<Self, String> {
         let owner = InstanceOwner::new(entry, hooks, &[])?;
         let devices = owner.devices(reject_software)?;
         let queue = owner.select_queue(&devices)?;
-        Self::with_queue(entry, hooks, owner, &devices, queue)
+        Self::with_queue(entry, hooks, owner, &devices, queue, requirements)
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -108,7 +120,14 @@ impl Context {
         window: &super::super::native::NativeWindow,
     ) -> Result<Self, String> {
         let (owner, candidates) = InstanceOwner::native(entry, hooks, window, reject_software)?;
-        Self::with_queue(entry, hooks, owner, &candidates.devices, candidates.queue)
+        Self::with_queue(
+            entry,
+            hooks,
+            owner,
+            &candidates.devices,
+            candidates.queue,
+            VkRequirements::GRAPHICS_COMPUTE,
+        )
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -140,6 +159,7 @@ impl Context {
         mut owner: InstanceOwner,
         devices: &[vk::PhysicalDevice],
         (gpu, family): (vk::PhysicalDevice, u32),
+        requirements: VkRequirements,
     ) -> Result<Self, String> {
         let instance = &owner.instance;
         let surface = owner.surface_handle();
@@ -162,6 +182,8 @@ impl Context {
                 gpu: raw.gpu,
                 queue: raw.queue,
                 family: raw.family,
+                #[cfg(feature = "vulkan")]
+                features: VkFeatures::NONE,
             };
             if raw.queue == vk::Queue::null() || !devices.contains(&raw.gpu) {
                 return Err("core supplied an invalid Vulkan GPU or queue".into());
@@ -194,8 +216,16 @@ impl Context {
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(family)
             .queue_priorities(&[1.0])];
-        let info = vk::DeviceCreateInfo::default().queue_create_infos(&queues);
-        // SAFETY: Request queue zero of a supported family with no optional features.
+        let mut info = vk::DeviceCreateInfo::default().queue_create_infos(&queues);
+        let selection = (!requirements.features.is_empty()).then(|| {
+            // SAFETY: The GPU belongs to this live instance.
+            let available = unsafe { request.instance.get_physical_device_features(gpu) };
+            select_features(requirements.features, &available, &Default::default())
+        });
+        if let Some((_, features)) = &selection {
+            info = info.enabled_features(features);
+        }
+        // SAFETY: Request queue zero of a supported family and only supported features.
         let device = unsafe { request.make_device(gpu, &info) }
             .map_err(|e| format!("creating Vulkan device: {e}"))?;
         // SAFETY: The queue was requested at device creation above.
@@ -206,6 +236,8 @@ impl Context {
             gpu,
             queue,
             family,
+            #[cfg(feature = "vulkan")]
+            features: selection.map_or(VkFeatures::NONE, |(enabled, _)| enabled),
         })
     }
 }
@@ -787,6 +819,8 @@ mod tests {
             gpu: vk::PhysicalDevice::null(),
             queue: vk::Queue::null(),
             family: 0,
+            #[cfg(feature = "vulkan")]
+            features: VkFeatures::NONE,
         });
         assert_eq!(
             *EVENTS.lock().unwrap(),

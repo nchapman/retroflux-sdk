@@ -15,13 +15,18 @@ struct Offscreen {
     backend: Vulkan,
 }
 
+fn backend(requirements: VkRequirements) -> Result<Vulkan, String> {
+    let mut backend = Vulkan::new()?;
+    backend.create_session(Negotiation::default(), requirements)?;
+    Ok(backend)
+}
+
 pub(in crate::loader) fn create(
     video: Video,
     requirements: VkRequirements,
     extent: (u32, u32),
 ) -> Result<(Box<dyn Device>, Generation), GraphicsError> {
-    let mut backend = Vulkan::new()?;
-    backend.prepare(Negotiation::default())?;
+    let backend = backend(requirements)?;
     let vk = sdk_context(&backend, requirements)?;
     let driver = Driver::create(video, vk, Api::Vulkan(requirements))?;
     let generation = driver.generation();
@@ -43,7 +48,7 @@ fn sdk_context(backend: &Vulkan, requirements: VkRequirements) -> Result<VkConte
     let queue = context.queue;
     // SAFETY: These objects belong to the same live device and graphics queue.
     // Offscreen retains the owner through renderer and slot teardown.
-    unsafe {
+    let context = unsafe {
         VkContext::new(
             context.instance().clone(),
             context.gpu,
@@ -53,8 +58,39 @@ fn sdk_context(backend: &Vulkan, requirements: VkRequirements) -> Result<VkConte
             move |device, submits, fence| {
                 shared.with_queue(|| device.queue_submit(queue, submits, fence))
             },
-        )
-    }
+        )?
+        .with_enabled_features(requirements.features.intersection(context.features))
+    };
+    Ok(context)
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn optional_features_are_reported_only_when_asked_for_and_available() {
+    use retroflux_core::graphics::VkFeatures;
+    let asked = VkRequirements::GRAPHICS
+        .with_sampler_anisotropy()
+        .with_features(VkFeatures::FRAGMENT_STORES_AND_ATOMICS);
+    let backend = backend(asked).unwrap();
+    let plain = sdk_context(&backend, VkRequirements::GRAPHICS).unwrap();
+    assert!(plain.enabled_features().is_empty());
+    let context = sdk_context(&backend, asked).unwrap();
+    // SAFETY: Same live instance and GPU.
+    let features = unsafe {
+        context
+            .instance()
+            .get_physical_device_features(context.physical())
+    };
+    assert_eq!(
+        context.sampler_anisotropy(),
+        features.sampler_anisotropy == vk::TRUE
+    );
+    assert_eq!(
+        context
+            .enabled_features()
+            .contains(VkFeatures::FRAGMENT_STORES_AND_ATOMICS),
+        features.fragment_stores_and_atomics == vk::TRUE
+    );
 }
 
 #[test]

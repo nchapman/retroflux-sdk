@@ -63,7 +63,7 @@ working [GL renderer](../cores/pulse/src/gl.rs) and [Vulkan renderer](../cores/p
 
 | Hook | GL Core | Vulkan |
 | --- | --- | --- |
-| `REQUIREMENTS` | `GlRequirements::core(3, 3)`, depth/stencil and origin | `VkRequirements::GRAPHICS` or `GRAPHICS_COMPUTE` on one Vulkan 1.1 queue; no optional device features assumed |
+| `REQUIREMENTS` | `GlRequirements::core(3, 3)`, depth/stencil and origin | `VkRequirements::GRAPHICS` or `GRAPHICS_COMPUTE` on one Vulkan 1.1 queue; [optional features](#optional-vulkan-features) only on request |
 | `create` | Current context and resolved `glow` entry points | Borrowed `ash` instance, physical device, device and graphics family |
 | `render` | Bind the current `GlFrame` framebuffer and draw its active extent | Record directly in the primary command buffer supplied by `VkFrame` |
 | `destroy` | Release owned resources with the original context current | Release renderer-owned resources after retirement |
@@ -74,6 +74,84 @@ pass with the image in `COLOR_ATTACHMENT_OPTIMAL`. Synchronize your own draws.
 Don't submit the buffer yourself. Key framebuffer caches by `slot()` and
 `target_id()`; a resize can replace the image in a slot. Arbitrary output
 images and custom extension negotiation aren't supported.
+
+#### Optional Vulkan features
+
+Request a set once. Check the subset enabled on each new device in `create`.
+Support on the physical GPU alone isn't enough. For example:
+
+```rust
+use retroflux_sdk::{VkFeatures, VkRequirements};
+
+const REQUIREMENTS: VkRequirements = VkRequirements::GRAPHICS_COMPUTE
+    .with_sampler_anisotropy()
+    .with_features(VkFeatures::FRAGMENT_STORES_AND_ATOMICS.union(VkFeatures::SHADER_INT64));
+```
+
+Use `context.enabled_features().contains(VkFeatures::SHADER_INT64)` before
+choosing a shader that needs 64-bit integers. Test a union for a path that
+needs multiple features together. `context.sampler_anisotropy()` is shorthand
+for checking `SAMPLER_ANISOTROPY`. Stay within `max_sampler_anisotropy`.
+Provide a fallback even if every GPU you test supports your requests.
+
+The SDK's offscreen host enables only requested, supported features.
+An export that asks [offers to create the device](../crates/retroflux-libretro-export/src/ffi/hardware/vulkan/negotiation.rs)
+through libretro's negotiation interface, because frontends don't say what
+they enabled. The frontend still owns the device. Like
+[RetroArch](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L586),
+the SDK loader leaves anisotropy off on its default device for imported cores.
+Exports that don't ask keep using the frontend's device. If device negotiation
+is declined, the context reports an empty set. Embedders creating their own
+devices can use `retroflux_graphics::vulkan::select_features` and pass the
+selected subset to `VkContext::with_enabled_features` after creation succeeds.
+
+These are all 55 members of [`VkPhysicalDeviceFeatures`](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceFeatures.html),
+not a RetroArch whitelist. See [`VkFeatures`](../crates/retroflux-core/src/graphics/vk_features.rs)
+for the Rust constants. Enabling a bit doesn't supply extra queues, relax
+format limits or authorize direct queue access. In particular, sparse binding
+also needs a suitable queue and submission support not provided by this adapter.
+
+| Group | Vulkan device flags |
+| --- | --- |
+| Draws and buffers | `robustBufferAccess`, `fullDrawIndexUint32`, `multiDrawIndirect`, `drawIndirectFirstInstance` |
+| Shader stages and arithmetic | `geometryShader`, `tessellationShader`, `shaderTessellationAndGeometryPointSize`, `shaderClipDistance`, `shaderCullDistance`, `shaderFloat64`, `shaderInt64`, `shaderInt16` |
+| Rasterization | `depthClamp`, `depthBiasClamp`, `fillModeNonSolid`, `depthBounds`, `wideLines`, `largePoints`, `multiViewport` |
+| Blending and multisampling | `independentBlend`, `sampleRateShading`, `dualSrcBlend`, `logicOp`, `alphaToOne`, `variableMultisampleRate` |
+| Textures | `imageCubeArray`, `samplerAnisotropy`, `textureCompressionETC2`, `textureCompressionASTC_LDR`, `textureCompressionBC`, `shaderImageGatherExtended`, `shaderResourceMinLod` |
+| Storage and atomics | `vertexPipelineStoresAndAtomics`, `fragmentStoresAndAtomics`, `shaderStorageImageExtendedFormats`, `shaderStorageImageMultisample`, `shaderStorageImageReadWithoutFormat`, `shaderStorageImageWriteWithoutFormat` |
+| Dynamic indexing | `shaderUniformBufferArrayDynamicIndexing`, `shaderSampledImageArrayDynamicIndexing`, `shaderStorageBufferArrayDynamicIndexing`, `shaderStorageImageArrayDynamicIndexing` |
+| Queries | `occlusionQueryPrecise`, `pipelineStatisticsQuery`, `inheritedQueries` |
+| Sparse resources | `shaderResourceResidency`, `sparseBinding`, `sparseResidencyBuffer`, `sparseResidencyImage2D`, `sparseResidencyImage3D`, `sparseResidency2Samples`, `sparseResidency4Samples`, `sparseResidency8Samples`, `sparseResidency16Samples`, `sparseResidencyAliased` |
+
+#### What other backends negotiate
+
+[RetroArch 4e43908](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/runloop.c#L5193-L5221)
+reports these negotiation interfaces when built with the matching drivers.
+[69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/runloop.c#L3502-L3515)
+only reports Vulkan:
+
+- [Vulkan v1/v2](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/libretro-common/include/libretro_vulkan.h#L116-L233):
+  application information and device creation. V2 adds instance creation
+  and wrappers for combining core and frontend requirements. The protocol
+  can carry extensions and feature chains; SDK authors can't request
+  arbitrary `pNext` structures or extensions such as `VK_EXT_provoking_vertex`.
+- [D3D11 v1](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/libretro-common/include/libretro_d3d11.h#L173-L200)
+  and [D3D12 v1](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/libretro-common/include/libretro_d3d12.h#L128-L155):
+  negotiation v1 specifies the maximum **render interface** version a core
+  accepts, not GPU feature flags. Both drivers can return v2 with sync slots:
+  [D3D11 adds context locking](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/gfx/drivers/d3d11.c#L6571-L6603),
+  [D3D12 adds fenced texture handoff](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/gfx/drivers/d3d12.c#L8741-L8759).
+  The SDK has no D3D backend.
+
+GL Core and GLES instead use [`SET_HW_RENDER`](../crates/retroflux-libretro-sys/libretro.h)
+for the context type, version, depth/stencil and origin. SDK exports leave
+cache and debug hints off. Query extensions on the current context after
+reset; they aren't Vulkan-style device creation requests.
+
+A [driver preference](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/runloop.c#L3671-L3692)
+can also name D3D9, deko3d or Metal without a dedicated negotiation table.
+The [shared context and upscaler interfaces](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/runloop.c#L4491-L4520)
+are separate services; SDK exports don't request them.
 
 The [GL adapter](../crates/retroflux-graphics/src/gl.rs) supplies a borrowed
 draw FBO per fresh frame. Never cache it or swap the host window. Both
@@ -321,7 +399,10 @@ without running either display path.
 
 Native hosts can select a device when configuring the first step. The exporter
 must negotiate during `retro_load_game`, attach on `context_reset` and reuse
-that selection at the first step. Registration is not initialization: a
+that selection at the first step. A frontend may run Vulkan device negotiation
+on another thread, but must serialize offers, creation and destruction for
+one active device per exported library. Renderer callbacks stay on the owner
+thread. Registration is not initialization: a
 successful `SET_HW_RENDER` alone does not make a device usable.
 
 The [libretro contract](../crates/retroflux-libretro-sys/libretro.h#L961-L977)

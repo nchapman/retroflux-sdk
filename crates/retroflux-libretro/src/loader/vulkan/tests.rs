@@ -51,12 +51,12 @@ fn only_read_the_known_negotiation_prefix() {
     // SAFETY: Live C descriptors, including only the two guaranteed fields
     // for an unrelated API. No Vulkan driver is needed for prefix parsing.
     unsafe {
-        let v1 = Negotiation::read((&raw mut legacy).cast()).unwrap();
+        let v1 = read_negotiation((&raw mut legacy).cast()).unwrap();
         assert!(v1.create_device2.is_none());
-        let v2 = Negotiation::read((&raw mut future).cast()).unwrap();
+        let v2 = read_negotiation((&raw mut future).cast()).unwrap();
         assert!(v2.create_device2.is_some());
-        assert!(Negotiation::read(other.as_mut_ptr().cast()).is_none());
-        assert!(Negotiation::read(ptr::null_mut()).is_none());
+        assert!(read_negotiation(other.as_mut_ptr().cast()).is_none());
+        assert!(read_negotiation(ptr::null_mut()).is_none());
     }
 }
 
@@ -143,7 +143,7 @@ fn no_gpu_releases_core_resources_before_an_instance_raised_to_vulkan_1_1() {
         create_instance: Some(instance),
         ..Default::default()
     };
-    let error = Context::new(&entry, hooks, false)
+    let error = Context::new(&entry, hooks, false, VkRequirements::GRAPHICS_COMPUTE)
         .err()
         .expect("no physical devices");
     assert!(error.contains("no Vulkan graphics and compute queue"));
@@ -346,7 +346,7 @@ fn vulkan_negotiation_and_gpu_round_trip() {
     unsafe {
         assert!(!backend.interface((&raw mut table).cast()));
         backend
-            .prepare(Negotiation::read((&raw mut legacy).cast()).unwrap())
+            .prepare(read_negotiation((&raw mut legacy).cast()).unwrap())
             .unwrap();
     }
     #[cfg(any(target_os = "macos", feature = "gpu"))]

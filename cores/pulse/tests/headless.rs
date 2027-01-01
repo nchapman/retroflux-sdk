@@ -153,7 +153,7 @@ fn display_offers_only_the_compiled_backends_and_rgb565() {
         #[cfg(feature = "gl")]
         Api::Gl(retroflux_sdk::GlRequirements::core(3, 3)),
         #[cfg(feature = "vulkan")]
-        Api::Vulkan(retroflux_sdk::VkRequirements::GRAPHICS_COMPUTE),
+        Api::Vulkan(retroflux_sdk::VkRequirements::GRAPHICS_COMPUTE.with_sampler_anisotropy()),
         #[cfg(feature = "gles32")]
         Api::Gles(GlesRequirements::new(GlesVersion::Es32)),
         #[cfg(feature = "gles31")]
