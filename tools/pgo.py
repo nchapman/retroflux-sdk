@@ -284,8 +284,8 @@ def own_profile(name):
     return PROFILE.with_name(f"pgo-{name}.txt.gz")
 
 
-def profiled(src):
-    return any(src.glob("libretro/pgo*.txt.gz"))
+def profiled(src, triples):
+    return any(profile_path(src, triple).is_file() for triple in triples)
 
 
 def renew(src, triple):
@@ -378,14 +378,16 @@ def check(src, env, work, triple=None, required=True):
     text, named = stored(src, triple, env, work)
     kept = named * share(text, linked.read_bytes())
     notice = "::notice::" if env.get("GITHUB_ACTIONS") else ""
-    print(f"{notice}play profile: {kept:.1%} of its work matches the source for {triple}", flush=True)
-    own = path == src / own_profile(triple)
-    if not (required or own):
+    enforce = required or path == src / own_profile(triple)
+    enough = CURRENT_OWN if path != src / PROFILE else CURRENT.get(architecture(triple), CURRENT_ELSEWHERE)
+    policy = f"{enough:.0%} required" if enforce else "report only"
+    print(f"{notice}play profile {path.name} for {triple}: {named:.1%} nameable, "
+          f"{kept:.1%} matched ({policy})", flush=True)
+    if not enforce:
         return
     if named < NAMED:
         raise ValueError(f"only {named:.0%} of the play profile's work is named in {triple}: "
                          + renew(src, triple))
-    enough = CURRENT_OWN if path != src / PROFILE else CURRENT.get(architecture(triple), CURRENT_ELSEWHERE)
     if kept < enough:
         raise ValueError(f"the play profile is out of date: {renew(src, triple)}")
 

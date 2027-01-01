@@ -104,7 +104,9 @@ This writes `libretro/pgo-armv7-unknown-linux-gnueabihf.txt.gz`, which only
 that target uses. Add `--architecture` to `import` to cover every target with
 the same architecture instead. A profile recorded on x86-64 Linux then becomes
 `libretro/pgo-x86_64.txt.gz`, which Windows uses too. A target's own profile
-comes first, then its architecture's, then the shared one.
+comes first, then its architecture's, then the shared one. Use the exact
+lowercase paths written by the tools. Opted-in releases reject mixed-case
+names before extraction so every build host sees the same profiles.
 
 Build with the same linker and CPU settings as a release; the source
 archive's `REBUILD.txt` lists them. Emulation is fine for recording,
@@ -138,7 +140,14 @@ this order: Linux x86-64, macOS ARM64, Windows x86-64, Android ARM64, Linux
 ARMv7. Other consumers still require 90% nameable work but only report the
 match percentage. For example, if Linux and Windows share `pgo-x86_64.txt.gz`,
 Linux checks it. If Linux has an exact-target override, Windows checks the
-architecture profile instead.
+architecture profile instead. The build log names the selected file and
+reports the nameable share, match percentage and whether that match is
+required or informational.
+
+If x86-64 and ARM64 both have architecture profiles, Linux ARMv7 may be the
+only target left using the shared profile. The 57% example above would fail
+its 75% threshold. Record a profile for ARMv7 or remove the shared profile
+to build that target without PGO.
 
 When comparing changes to hot code, record a profile for each side or build
 both without one.

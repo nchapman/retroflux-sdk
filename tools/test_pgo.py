@@ -143,7 +143,7 @@ class Core(unittest.TestCase):
         self.run_quietly(pgo.record, "local.toml", [])
         stored = gzip.decompress((self.src / pgo.PROFILE).read_bytes()).decode()
         self.assertIn("4tiny4step\n", stored)
-        self.assertIn("100.0%", self.run_quietly(pgo.check))
+        self.assertIn("100.0% matched", self.run_quietly(pgo.check))
         flags = pgo.rustflags(self.src, pgo.rust()[1], self.env, self.work)
         used = Path(flags[0].removeprefix("-Cprofile-use="))
         self.assertIn("4tiny4step\n", pgo.as_text([used]))
@@ -154,7 +154,7 @@ class Core(unittest.TestCase):
         self.source("match n % 7 { 0 => n / 3, 1 | 2 if n > 9 => n * 2, _ => n + 1 }")
         with self.assertRaisesRegex(ValueError, "out of date"):
             self.run_quietly(pgo.check)
-        self.assertIn("0.0%", self.run_quietly(pgo.check, required=False))
+        self.assertIn("0.0% matched", self.run_quietly(pgo.check, required=False))
 
     def test_check_counts_unnamed_and_changed_work_against_the_original_total(self):
         triple = "x86_64-pc-windows-msvc"
@@ -203,9 +203,18 @@ class Core(unittest.TestCase):
         text = profile(("same", 1, 80), ("changed", 1, 20))
         (self.src / "libretro/pgo-x86_64.txt.gz").write_bytes(gzip.compress(text.encode()))
         with patch.object(pgo, "instrumented", return_value=core), patch.object(pgo, "crate_ids", return_value={}):
-            self.assertIn("80.0%", self.run_quietly(pgo.check, "x86_64-pc-windows-msvc", required=False))
-            with self.assertRaisesRegex(ValueError, "out of date.*pgo-x86_64.txt.gz.*instrument.*import --architecture"):
-                self.run_quietly(pgo.check, "x86_64-unknown-linux-gnu")
+            self.env["GITHUB_ACTIONS"] = "true"
+            notice = self.run_quietly(pgo.check, "x86_64-pc-windows-msvc", required=False)
+            self.assertIn("::notice::", notice)
+            self.assertIn("pgo-x86_64.txt.gz", notice)
+            self.assertIn("100.0% nameable", notice)
+            self.assertIn("80.0% matched", notice)
+            self.assertIn("report only", notice)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), self.assertRaisesRegex(
+                    ValueError, "out of date.*pgo-x86_64.txt.gz.*instrument.*import --architecture"):
+                pgo.check(self.src, self.env, self.work, "x86_64-unknown-linux-gnu")
+            self.assertIn("90% required", output.getvalue())
 
     def test_import_can_cover_an_architecture(self):
         for extra, name in (([], "x86_64-unknown-linux-gnu"), (["--architecture"], "x86_64")):
@@ -244,7 +253,7 @@ class Core(unittest.TestCase):
             pgo.store(own, [raw], host)
         self.assertEqual(pgo.profile_path(self.src, host), own)
         self.assertEqual(pgo.profile_path(self.src, "other-unknown-none"), shared)
-        self.assertIn("100.0%", self.run_quietly(pgo.check))
+        self.assertIn("100.0% matched", self.run_quietly(pgo.check))
         with self.assertRaisesRegex(ValueError, "remove it to record"):
             self.run_quietly(pgo.record, "local.toml", [])
         self.source("match n % 7 { 0 => n / 3, 1 | 2 if n > 9 => n * 2, _ => n + 1 }")
@@ -302,7 +311,7 @@ class Core(unittest.TestCase):
         manifest = (self.src / "Cargo.toml").read_text().split("[profile.release]")[0]
         self.write("Cargo.toml", manifest)
         self.run_quietly(pgo.record, "local.toml", [])
-        self.assertIn("100.0%", self.run_quietly(pgo.check))
+        self.assertIn("100.0% matched", self.run_quietly(pgo.check))
         self.assertTrue(Path(self.run_quietly(pgo.build).strip()).is_file())
         self.assertEqual((self.src / "Cargo.toml").read_text(), manifest)
 

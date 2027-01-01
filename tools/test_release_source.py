@@ -192,6 +192,41 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no play profile"):
             recipe.add_instructions(self.src, "retroflux-psx", use_pgo=True)
 
+    def test_opt_in_rejects_profiles_that_no_release_target_uses(self):
+        self.write("libretro/pgo-riscv64.txt.gz", "profile")
+        with self.assertRaisesRegex(ValueError, "no play profile.*release target"):
+            recipe.add_instructions(self.src, "retroflux-nes", use_pgo=True)
+        self.assertFalse((self.src / "REBUILD.txt").exists())
+
+    def test_profile_aliases_are_rejected_before_extraction_can_collapse_names(self):
+        # A checkout on this host might not be able to hold both entries.
+        canonical = "libretro/pgo-x86_64.txt.gz"
+        for alias in ("libretro/pgo-X86_64.txt.gz", "Libretro/pgo-x86_64.txt.gz",
+                      "libretro./pgo-x86_64.txt.gz", "libretro /pgo-x86_64.txt.gz",
+                      "libretro/pgo-x86_64.txt.gz.", r"libretro\pgo-x86_64.txt.gz"):
+            with self.subTest(alias=alias), self.assertRaisesRegex(ValueError, "noncanonical play profile"):
+                recipe.validate_profile_names([canonical, alias])
+
+    def test_opt_in_rejects_ambiguous_profile_spelling_before_vendoring(self):
+        for i, (fallback, ambiguous) in enumerate((
+            ("libretro/pgo.txt.gz", "libretro/pgo-X86_64.txt.gz"),
+            ("libretro/pgo-x86_64.txt.gz", "libretro/pgo-x86_64-unknown-Linux-gnu.txt.gz"),
+            ("libretro/pgo-x86_64.txt.gz", "libretro/PGO.TXT.GZ"),
+        )):
+            with self.subTest(ambiguous=ambiguous):
+                output = self.out / f"dist-{i}"
+                output.mkdir()
+                self.src = self.out / f"core-{i}"
+                self.write("LICENSE", "core license")
+                self.write(fallback, "profile")
+                self.write(ambiguous, "other")
+                self.tag()
+                with patch.object(recipe, "vendor") as vendor:
+                    with self.assertRaisesRegex(ValueError, "noncanonical play profile"):
+                        recipe.build(self.src, output, "retroflux-nes", "1.2.3", use_pgo=True)
+                    vendor.assert_not_called()
+                self.assertFalse(list(output.iterdir()))
+
     def test_a_profiled_core_is_archived_with_its_build_tool(self):
         recipe.add_instructions(self.src, "retroflux-psx")
         self.assertIn("cargo build", (self.src / "REBUILD.txt").read_text())

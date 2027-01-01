@@ -14,6 +14,7 @@ HOSTS = {
     "x86_64-pc-windows-msvc": "windows-x86_64",
 }
 ANDROID = "aarch64-linux-android"
+ARMV7 = "armv7-unknown-linux-gnueabihf"
 EXPORTS = set("""
     api_version init deinit get_system_info get_system_av_info set_environment
     set_video_refresh set_audio_sample set_audio_sample_batch set_input_poll

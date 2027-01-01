@@ -17,6 +17,7 @@ import build_binaries as binaries
 import pgo
 import release_notices
 import release_source
+from build_binaries import ARMV7
 from package_core import NUMBER, SAVESTATE_FEATURES, regular
 
 
@@ -24,7 +25,6 @@ DC = "retroflux-dc"
 NG = "retroflux-ng"
 GENESIS = "retroflux-genesis"  # Original release tags
 MD = "retroflux-md"
-ARMV7 = "armv7-unknown-linux-gnueabihf"
 LINUX = "x86_64-unknown-linux-gnu"
 PROFILE_CHECK_ORDER = (LINUX, "aarch64-apple-darwin", "x86_64-pc-windows-msvc", binaries.ANDROID, ARMV7)
 PICO = "retroflux-pico"  # Original release tags

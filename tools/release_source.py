@@ -15,6 +15,7 @@ import tomllib
 
 import pgo
 import release_notices
+from build_binaries import ANDROID, ARMV7, HOSTS
 from package_core import ANDROID_RUSTFLAGS
 
 
@@ -43,7 +44,18 @@ def git(repo, *args):
                                    env=dict(env, GIT_NO_REPLACE_OBJECTS="1"))
 
 
-def export(source, root, version, product):
+def validate_profile_names(names):
+    # Check Git's spellings before extraction can fold case or trim a
+    # directory component. Never silently rename an entry to its alias.
+    for name in names:
+        parts = (part.rstrip(" .") for part in name.replace("\\", "/").casefold().split("/"))
+        folded = "/".join(part for part in parts if part)
+        if re.fullmatch(r"libretro/pgo[^/]*\.txt\.gz", folded) and not re.fullmatch(
+                r"libretro/pgo(?:-[a-z0-9_][a-z0-9_.-]*)?\.txt\.gz", name):
+            raise ValueError(f"noncanonical play profile spelling: {name}; use lowercase libretro/pgo*.txt.gz")
+
+
+def export(source, root, version, product, use_pgo=False):
     revision = git(source, "rev-parse", "HEAD").decode().strip()
     if (git(source, "rev-parse", "--show-prefix").strip()
             or git(source, "rev-parse", f"refs/tags/v{version}^{{commit}}").decode().strip() != revision
@@ -52,6 +64,8 @@ def export(source, root, version, product):
     archive = root.parent / "source.tar"
     git(source, "archive", "--format=tar", f"--output={archive}", revision)
     with tarfile.open(archive) as tar:
+        if use_pgo:
+            validate_profile_names(tar.getnames())
         for item in tar:
             path = Path(item.name.lower())
             if product in ("retroflux-dc", "retroflux-ng") and (
@@ -200,7 +214,7 @@ The public commit is in REVISION; see notices/DEPENDENCIES.txt and vendor/ for t
         intro += """Use Python 3.12+ for the commands below. Each prints the library path.
 Targets use libretro/pgo-<target>.txt.gz if present, or else
 libretro/pgo-<architecture>.txt.gz, or else libretro/pgo.txt.gz.
-Profiled builds need `rustup component add llvm-tools`. Targets without either
+Profiled builds need `rustup component add llvm-tools`. Targets without a matching
 profile use the ordinary release build.
 
 """
@@ -230,8 +244,8 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="{ANDROID_RUSTFLAGS}"
 def pgo_enabled(root, use_pgo):
     if not use_pgo:
         return False
-    if not pgo.profiled(root):
-        raise ValueError("--pgo requested but no play profile found in libretro/")
+    if not pgo.profiled(root, (*HOSTS, ANDROID, ARMV7)):
+        raise ValueError("--pgo requested but no play profile in libretro/ matches a release target")
     return True
 
 
@@ -285,7 +299,7 @@ def build(source, output, product, version, use_pgo=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve() / name
         root.mkdir()
-        export(source, root, version, product)
+        export(source, root, version, product, use_pgo)
         required = release_notices.required(root, product)
         if not all((root / file).read_bytes().strip() for file in required):
             raise ValueError("missing product notice")
