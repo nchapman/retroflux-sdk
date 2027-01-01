@@ -6,6 +6,7 @@ use std::ptr;
 use std::sync::Mutex;
 
 use ash::{Device, Entry, Instance, vk};
+use retroflux_core::graphics::VkRequirements;
 
 use super::abi::{DestroyDevice, DeviceContext, Negotiation};
 
@@ -96,11 +97,16 @@ impl Context {
         owner.select_queue(&owner.devices(true)?).map(|_| ())
     }
 
-    pub fn new(entry: &Entry, hooks: Negotiation, reject_software: bool) -> Result<Self, String> {
+    pub fn new(
+        entry: &Entry,
+        hooks: Negotiation,
+        reject_software: bool,
+        requirements: VkRequirements,
+    ) -> Result<Self, String> {
         let owner = InstanceOwner::new(entry, hooks, &[])?;
         let devices = owner.devices(reject_software)?;
         let queue = owner.select_queue(&devices)?;
-        Self::with_queue(entry, hooks, owner, &devices, queue)
+        Self::with_queue(entry, hooks, owner, &devices, queue, requirements)
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -111,7 +117,14 @@ impl Context {
         window: &super::super::native::NativeWindow,
     ) -> Result<Self, String> {
         let (owner, candidates) = InstanceOwner::native(entry, hooks, window, reject_software)?;
-        Self::with_queue(entry, hooks, owner, &candidates.devices, candidates.queue)
+        Self::with_queue(
+            entry,
+            hooks,
+            owner,
+            &candidates.devices,
+            candidates.queue,
+            VkRequirements::GRAPHICS_COMPUTE,
+        )
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -143,6 +156,7 @@ impl Context {
         mut owner: InstanceOwner,
         devices: &[vk::PhysicalDevice],
         (gpu, family): (vk::PhysicalDevice, u32),
+        requirements: VkRequirements,
     ) -> Result<Self, String> {
         let instance = &owner.instance;
         let surface = owner.surface_handle();
@@ -199,13 +213,14 @@ impl Context {
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(family)
             .queue_priorities(&[1.0])];
-        // SAFETY: The GPU belongs to this live instance.
-        let available = unsafe { request.instance.get_physical_device_features(gpu) };
-        let features = vk::PhysicalDeviceFeatures::default()
-            .sampler_anisotropy(available.sampler_anisotropy == vk::TRUE);
-        let info = vk::DeviceCreateInfo::default()
-            .queue_create_infos(&queues)
-            .enabled_features(&features);
+        let mut info = vk::DeviceCreateInfo::default().queue_create_infos(&queues);
+        let mut features = vk::PhysicalDeviceFeatures::default();
+        if requirements.sampler_anisotropy {
+            // SAFETY: The GPU belongs to this live instance.
+            let available = unsafe { request.instance.get_physical_device_features(gpu) };
+            features.sampler_anisotropy = available.sampler_anisotropy;
+            info = info.enabled_features(&features);
+        }
         // SAFETY: Request queue zero of a supported family and a supported feature.
         let device = unsafe { request.make_device(gpu, &info) }
             .map_err(|e| format!("creating Vulkan device: {e}"))?;

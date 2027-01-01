@@ -83,10 +83,13 @@ its `REQUIREMENTS`. It's a request, not a minimum: the GPU can lack
 `VkContext::sampler_anisotropy()` in `create` and only then set
 `anisotropy_enable`. Stay within the device's `max_sampler_anisotropy`.
 
-An export that asks [creates the device itself](../crates/retroflux-libretro-export/src/ffi/hardware/vulkan/negotiation.rs)
+The SDK's offscreen host enables the feature only when requested and supported.
+An export that asks [offers to create the device](../crates/retroflux-libretro-export/src/ffi/hardware/vulkan/negotiation.rs)
 through libretro's negotiation interface, because frontends don't say what
-they enabled. RetroArch [enables nothing](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L577)
-on its own device. Exports that don't ask keep using the frontend's device.
+they enabled. The frontend still owns the device. Like
+[RetroArch](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L586),
+the SDK loader leaves anisotropy off on its default device for imported cores.
+Exports that don't ask keep using the frontend's device.
 
 The [GL adapter](../crates/retroflux-graphics/src/gl.rs) supplies a borrowed
 draw FBO per fresh frame. Never cache it or swap the host window. Both

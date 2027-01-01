@@ -1,5 +1,5 @@
-//! Stand in for a frontend and a driver with two GPUs, of which only the
-//! second has a usable queue: family 1, or 2 for presentation.
+//! Stand in for a frontend and a driver. The first GPU has no usable queue;
+//! the others offer family 1, or 2 for presentation. Only GOOD has anisotropy.
 use std::cell::{Cell, RefCell};
 use std::sync::{Mutex, MutexGuard};
 
@@ -7,14 +7,14 @@ use super::*;
 
 const BAD: u64 = 1;
 const GOOD: u64 = 2;
+const FALLBACK: u64 = 3;
 const DEVICE: u64 = 7;
 
 /// GPU, family, samplerAnisotropy, robustBufferAccess, extension count
 type Made = (u64, u32, bool, bool, u32);
 
 thread_local! {
-    static AVAILABLE: Cell<bool> = const { Cell::new(true) };
-    static CREATES: Cell<bool> = const { Cell::new(true) };
+    static REJECT: Cell<Option<u64>> = const { Cell::new(None) };
     static MADE: RefCell<Vec<Made>> = const { RefCell::new(Vec::new()) };
     static SUPPORT: Cell<Option<u32>> = const { Cell::new(None) };
     static TABLE: Cell<*const Negotiation> = const { Cell::new(ptr::null()) };
@@ -26,8 +26,7 @@ fn exclusive() -> MutexGuard<'static, ()> {
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     ANISOTROPIC.store(0, SeqCst);
     // Tests can share a thread.
-    AVAILABLE.set(true);
-    CREATES.set(true);
+    REJECT.set(None);
     MADE.take();
     guard
 }
@@ -42,8 +41,9 @@ unsafe extern "system" fn gpus(
         if !out.is_null() {
             out.write(vk::PhysicalDevice::from_raw(BAD));
             out.add(1).write(vk::PhysicalDevice::from_raw(GOOD));
+            out.add(2).write(vk::PhysicalDevice::from_raw(FALLBACK));
         }
-        count.write(2);
+        count.write(3);
     }
     vk::Result::SUCCESS
 }
@@ -56,7 +56,7 @@ unsafe extern "system" fn families(
         .queue_count(1)
         .queue_flags(vk::QueueFlags::GRAPHICS);
     let both = graphics.queue_flags(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE);
-    let list = if gpu.as_raw() == GOOD {
+    let list = if gpu.as_raw() != BAD {
         [graphics, both, both]
     } else {
         [graphics; 3]
@@ -69,12 +69,12 @@ unsafe extern "system" fn families(
         count.write(3);
     }
 }
-unsafe extern "system" fn features(_: vk::PhysicalDevice, out: *mut vk::PhysicalDeviceFeatures) {
+unsafe extern "system" fn features(gpu: vk::PhysicalDevice, out: *mut vk::PhysicalDeviceFeatures) {
     // SAFETY: Ash supplies one output. Report a feature that nobody asked for too.
     unsafe {
         out.write(
             vk::PhysicalDeviceFeatures::default()
-                .sampler_anisotropy(AVAILABLE.get())
+                .sampler_anisotropy(gpu.as_raw() == GOOD)
                 .geometry_shader(true),
         );
     }
@@ -109,7 +109,7 @@ unsafe extern "system" fn make(
                 info.enabled_extension_count,
             ));
         });
-        if !CREATES.get() {
+        if REJECT.get() == Some(gpu.as_raw()) {
             return vk::Result::ERROR_INITIALIZATION_FAILED;
         }
         out.write(vk::Device::from_raw(DEVICE));
@@ -206,9 +206,8 @@ fn the_frontends_gpu_gets_anisotropy_on_one_queue_for_everything() {
 #[test]
 fn a_gpu_without_the_feature_is_still_used() {
     let _guard = exclusive();
-    AVAILABLE.set(false);
-    let out = v2(GOOD, 0).unwrap();
-    assert_eq!(MADE.take(), [(GOOD, 1, false, false, 0)]);
+    let out = v2(FALLBACK, 0).unwrap();
+    assert_eq!(MADE.take(), [(FALLBACK, 1, false, false, 0)]);
     assert!(!anisotropic(out.device));
 }
 
@@ -218,9 +217,25 @@ fn only_a_missing_queue_or_device_is_declined_and_a_null_gpu_is_chosen() {
     assert!(v2(BAD, 0).is_none());
     assert!(MADE.take().is_empty());
     assert_eq!(v2(0, 0).unwrap().gpu.as_raw(), GOOD);
-    CREATES.set(false);
+    REJECT.set(Some(GOOD));
     assert!(v2(GOOD, 0).is_none());
     assert!(!anisotropic(vk::Device::from_raw(DEVICE)));
+}
+
+#[test]
+fn only_a_null_gpu_allows_retrying_creation_on_another_device() {
+    let _guard = exclusive();
+    REJECT.set(Some(GOOD));
+    assert!(v2(GOOD, 3).is_none());
+    assert_eq!(MADE.take(), [(GOOD, 2, true, false, 0)]);
+
+    let out = v2(0, 3).unwrap();
+    assert_eq!(out.gpu.as_raw(), FALLBACK);
+    assert_eq!(
+        MADE.take(),
+        [(GOOD, 2, true, false, 0), (FALLBACK, 2, false, false, 0)]
+    );
+    assert!(!anisotropic(out.device));
 }
 
 #[test]

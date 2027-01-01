@@ -7,6 +7,7 @@ use ash::{
     ext::metal_objects,
     khr::{portability_enumeration, portability_subset},
 };
+use retroflux_core::graphics::VkRequirements;
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString};
 use vk::Handle;
@@ -226,7 +227,7 @@ fn hooks() -> Negotiation {
 
 #[test]
 fn declined_device_negotiation_keeps_portability_on_frontend_retry() {
-    let error = Context::new(&entry(), hooks(), false)
+    let error = Context::new(&entry(), hooks(), false, VkRequirements::GRAPHICS_COMPUTE)
         .err()
         .expect("device creation must fail");
     assert!(error.starts_with("creating Vulkan device:"), "{error}");
@@ -249,30 +250,39 @@ fn declined_device_negotiation_keeps_portability_on_frontend_retry() {
                 gpu,
                 1,
                 vec![subset.clone(), metal_objects::NAME.to_owned()],
-                true
+                false
             ),
-            Event::Device(gpu, 1, vec![subset], true),
+            Event::Device(gpu, 1, vec![subset], false),
             Event::Destroy,
         ]
     );
 }
 
 #[test]
-fn our_own_device_leaves_out_an_unavailable_feature() {
-    ANISOTROPY.set(false);
-    let result = Context::new(&entry(), Negotiation::default(), false);
-    // Tests can share a thread.
-    ANISOTROPY.set(true);
-    assert!(result.is_err());
-    let asked: Vec<_> = EVENTS
-        .take()
-        .into_iter()
-        .filter_map(|event| match event {
-            Event::Device(.., anisotropy) => Some(anisotropy),
-            _ => None,
-        })
-        .collect();
-    assert!(!asked.is_empty() && !asked.contains(&true));
+fn our_own_device_enables_anisotropy_only_when_requested_and_available() {
+    let plain = VkRequirements::GRAPHICS;
+    let asked = plain.with_sampler_anisotropy();
+    for (requirements, available, expected) in [
+        (plain, true, false),
+        (asked, false, false),
+        (asked, true, true),
+    ] {
+        ANISOTROPY.set(available);
+        let result = Context::new(&entry(), Negotiation::default(), false, requirements);
+        // Tests can share a thread.
+        ANISOTROPY.set(true);
+        assert!(result.is_err());
+        let attempts: Vec<_> = EVENTS
+            .take()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Device(.., anisotropy) => Some(anisotropy),
+                _ => None,
+            })
+            .collect();
+        assert!(!attempts.is_empty());
+        assert!(attempts.iter().all(|&enabled| enabled == expected));
+    }
 }
 
 #[test]
@@ -314,7 +324,9 @@ fn null_device_after_wrapped_instance_creation_releases_core_before_instance() {
         ..hooks()
     };
     assert_eq!(
-        Context::new(&entry(), hooks, false).err().as_deref(),
+        Context::new(&entry(), hooks, false, VkRequirements::GRAPHICS_COMPUTE)
+            .err()
+            .as_deref(),
         Some("core supplied a null Vulkan device")
     );
     assert_eq!(

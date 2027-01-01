@@ -15,13 +15,18 @@ struct Offscreen {
     backend: Vulkan,
 }
 
+fn backend(requirements: VkRequirements) -> Result<Vulkan, String> {
+    let mut backend = Vulkan::new()?;
+    backend.create_session(Negotiation::default(), requirements)?;
+    Ok(backend)
+}
+
 pub(in crate::loader) fn create(
     video: Video,
     requirements: VkRequirements,
     extent: (u32, u32),
 ) -> Result<(Box<dyn Device>, Generation), GraphicsError> {
-    let mut backend = Vulkan::new()?;
-    backend.prepare(Negotiation::default())?;
+    let backend = backend(requirements)?;
     let vk = sdk_context(&backend, requirements)?;
     let driver = Driver::create(video, vk, Api::Vulkan(requirements))?;
     let generation = driver.generation();
@@ -62,11 +67,10 @@ fn sdk_context(backend: &Vulkan, requirements: VkRequirements) -> Result<VkConte
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn anisotropy_is_reported_only_when_asked_for_and_available() {
-    let mut backend = Vulkan::new().unwrap();
-    backend.prepare(Negotiation::default()).unwrap();
+    let asked = VkRequirements::GRAPHICS.with_sampler_anisotropy();
+    let backend = backend(asked).unwrap();
     let plain = sdk_context(&backend, VkRequirements::GRAPHICS).unwrap();
     assert!(!plain.sampler_anisotropy());
-    let asked = VkRequirements::GRAPHICS.with_sampler_anisotropy();
     let context = sdk_context(&backend, asked).unwrap();
     // SAFETY: Same live instance and GPU.
     let features = unsafe {

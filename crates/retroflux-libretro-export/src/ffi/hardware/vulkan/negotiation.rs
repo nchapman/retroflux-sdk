@@ -176,7 +176,7 @@ unsafe fn create(
     instance: &Instance,
     get: vk::PFN_vkGetInstanceProcAddr,
     (gpu, surface): (vk::PhysicalDevice, vk::SurfaceKHR),
-    mut features: vk::PhysicalDeviceFeatures,
+    required: vk::PhysicalDeviceFeatures,
     make: impl Fn(vk::PhysicalDevice, &vk::DeviceCreateInfo<'_>) -> vk::Device,
 ) -> bool {
     ANISOTROPIC.store(0, SeqCst);
@@ -188,39 +188,42 @@ unsafe fn create(
         } else {
             vec![gpu]
         };
-        let Some((gpu, family)) = gpus
-            .into_iter()
-            .find_map(|gpu| Some((gpu, family(instance, get, gpu, surface)?)))
-        else {
-            return false;
-        };
-        features.sampler_anisotropy |= instance
-            .get_physical_device_features(gpu)
-            .sampler_anisotropy;
-        let queues = [vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(family)
-            .queue_priorities(&[1.])];
-        let info = vk::DeviceCreateInfo::default()
-            .queue_create_infos(&queues)
-            .enabled_features(&features);
-        let device = make(gpu, &info);
-        if device == vk::Device::null() {
-            return false;
-        }
-        let queue = Device::load(instance.fp_v1_0(), device).get_device_queue(family, 0);
-        out.write(DeviceContext {
-            gpu,
-            device,
-            queue,
-            family,
-            presentation_queue: queue,
-            presentation_family: family,
-        });
-        if features.sampler_anisotropy == vk::TRUE {
-            ANISOTROPIC.store(device.as_raw(), SeqCst);
+        // RetroArch retries with a null GPU after its preferred device failed.
+        // That same GPU may be first in the list (69a4f0e, vulkan_common.c:646).
+        for gpu in gpus {
+            let Some(family) = family(instance, get, gpu, surface) else {
+                continue;
+            };
+            let mut features = required;
+            features.sampler_anisotropy |= instance
+                .get_physical_device_features(gpu)
+                .sampler_anisotropy;
+            let queues = [vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(family)
+                .queue_priorities(&[1.])];
+            let info = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&queues)
+                .enabled_features(&features);
+            let device = make(gpu, &info);
+            if device == vk::Device::null() {
+                continue;
+            }
+            let queue = Device::load(instance.fp_v1_0(), device).get_device_queue(family, 0);
+            out.write(DeviceContext {
+                gpu,
+                device,
+                queue,
+                family,
+                presentation_queue: queue,
+                presentation_family: family,
+            });
+            if features.sampler_anisotropy == vk::TRUE {
+                ANISOTROPIC.store(device.as_raw(), SeqCst);
+            }
+            return true;
         }
     }
-    true
+    false
 }
 
 /// One family for graphics, compute and, given a surface, presentation.

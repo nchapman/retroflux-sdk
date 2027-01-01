@@ -143,7 +143,7 @@ fn no_gpu_releases_core_resources_before_an_instance_raised_to_vulkan_1_1() {
         create_instance: Some(instance),
         ..Default::default()
     };
-    let error = Context::new(&entry, hooks, false)
+    let error = Context::new(&entry, hooks, false, VkRequirements::GRAPHICS_COMPUTE)
         .err()
         .expect("no physical devices");
     assert!(error.contains("no Vulkan graphics and compute queue"));
