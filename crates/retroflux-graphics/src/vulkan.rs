@@ -126,7 +126,8 @@ pub struct VkContext {
 
 impl VkContext {
     /// # Safety
-    /// Supply matching live Vulkan objects and an enabled graphics queue family.
+    /// Supply matching live Vulkan objects, an instance targeting Vulkan 1.1
+    /// or newer, and an enabled graphics queue family.
     /// `submit` must serialize a synchronous vkQueueSubmit with all other
     /// access to the presentation queue, releasing the queue before returning.
     /// Keep the device, instance and dispatch tables valid for all calls including
@@ -141,6 +142,12 @@ impl VkContext {
         requirements: VkRequirements,
         submit: impl Fn(&Device, &[vk::SubmitInfo<'_>], vk::Fence) -> Result<(), vk::Result> + 'static,
     ) -> Result<Self, GraphicsError> {
+        // A newer loader can still enumerate Vulkan 1.0 devices.
+        // SAFETY: The physical device belongs to this live instance.
+        let version = unsafe { instance.get_physical_device_properties(physical) }.api_version;
+        if version < vk::API_VERSION_1_1 {
+            return Err("renderer requires a Vulkan 1.1 physical device or newer".into());
+        }
         // SAFETY: the physical device belongs to this live instance.
         let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
         if !families

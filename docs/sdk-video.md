@@ -75,6 +75,21 @@ Don't submit the buffer yourself. Key framebuffer caches by `slot()` and
 `target_id()`; a resize can replace the image in a slot. Arbitrary output
 images and custom extension negotiation aren't supported.
 
+The SDK offscreen host checks the loader and each physical device for
+Vulkan 1.1. A graphics-only family is sufficient for `GRAPHICS`. When
+embedding, provide a 1.1 or newer instance: `VkContext::new` can check
+the physical device and queue family, but not the instance's creation
+version. Libretro's v5 interface doesn't expose that version either.
+The exporter checks the commands the SDK uses at reset; renderers are
+responsible for any additional commands they call.
+
+Libretro import is separate. Before accepting a Vulkan request, the loader
+checks for a device with a combined graphics/compute queue, even when
+software devices are allowed. This probe doesn't call the core's hooks
+or impose the SDK minimum on legacy imports. Device creation can still
+fail after acceptance, for example if the negotiated instance exposes
+different devices.
+
 #### Optional Vulkan features
 
 Request a set once. Check the subset enabled on each new device in `create`.
@@ -104,6 +119,15 @@ Exports that don't ask keep using the frontend's device. If device negotiation
 is declined, the context reports an empty set. Embedders creating their own
 devices can use `retroflux_graphics::vulkan::select_features` and pass the
 selected subset to `VkContext::with_enabled_features` after creation succeeds.
+
+If the driver rejects a feature with `VK_ERROR_FEATURE_NOT_PRESENT`,
+SDK offscreen creation and the v1 export can retry once on that GPU
+without optional flags. Frontend requirements remain mandatory. V1
+also enables `VK_KHR_portability_subset` when advertised. V2 must go
+through the frontend wrapper, which returns no error code. It doesn't
+retry the same GPU within one attempt and relies on the wrapper for
+portability support (present in [RetroArch 4e43908](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/gfx/common/vulkan_common.c#L1195-L1207),
+absent in [69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L527-L558)).
 
 These are all 55 members of [`VkPhysicalDeviceFeatures`](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceFeatures.html),
 not a RetroArch whitelist. See [`VkFeatures`](../crates/retroflux-core/src/graphics/vk_features.rs)
@@ -322,8 +346,10 @@ Both paths must honor the target lifetime and orientation. Never rerun
 guest-visible work on redraw or upload again for a duplicate.
 
 Exports must honor the external frontend's
-choice. RetroArch 1.22.2 can [retry with a null GPU or use default creation](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L631-L690);
+choice. RetroArch 1.22.2 can [retry with a null GPU](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L631-L690);
 declining device creation isn't a way to renegotiate the video API.
+Don't depend on default creation after a second refusal: that revision
+clears the selected GPU for the retry and only restores it on success.
 
 To reproduce the pre-acceptance check on Linux with Mesa and lavapipe,
 set `VK_DRIVER_FILES` to the installed lavapipe ICD manifest (the filename

@@ -4,13 +4,13 @@
 //!
 //! The frontend keeps our table and may call it on its video thread, so the
 //! hooks only touch process-wide state and never the machine.
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr;
 use std::sync::{Mutex, MutexGuard};
 
 use retroflux_core::graphics::{VkFeatures, VkRequirements};
 use retroflux_graphics::vulkan::ash::{
-    self, Device, Instance,
+    self, Instance,
     vk::{self, Handle},
 };
 use retroflux_graphics::vulkan::select_features;
@@ -139,13 +139,18 @@ unsafe extern "C" fn create_device2(
     wrapper: DeviceWrapper,
     opaque: *mut c_void,
 ) -> bool {
-    let make = |gpu, info: &vk::DeviceCreateInfo<'_>| {
+    // The wrapper hides VkResult (including OOM and device loss), so don't
+    // retry on the same GPU. Leave extensions to it: RetroArch 4e43 adds
+    // portability_subset itself, unlike 69a4 (vulkan_common.c).
+    let make = |gpu, info: &vk::DeviceCreateInfo<'_>, selected| {
         // SAFETY: The wrapper and its context are live for this call.
-        unsafe { wrapper(gpu, opaque, info) }
+        Some((unsafe { wrapper(gpu, opaque, info) }, selected))
     };
     // SAFETY: The frontend supplies live objects and one output.
     unsafe {
-        let instance = load(instance, get);
+        let Some(instance) = load(instance, get, gpu, false) else {
+            return false;
+        };
         create(
             out,
             &instance,
@@ -173,26 +178,95 @@ unsafe extern "C" fn create_device(
     // SAFETY: The frontend supplies live objects, one output and lists that
     // it lends through device creation. The features may be null.
     unsafe {
-        let instance = load(instance, get);
-        let make = |gpu, info: &vk::DeviceCreateInfo<'_>| {
-            let mut info = *info;
-            info.enabled_extension_count = extension_count;
-            info.pp_enabled_extension_names = extensions;
-            instance
-                .create_device(gpu, &info, None)
-                .map_or(vk::Device::null(), |device| device.handle())
+        let Some(instance) = load(instance, get, gpu, true) else {
+            return false;
         };
+        let extensions = if extension_count == 0 {
+            &[][..]
+        } else {
+            // Match the import wrapper's bound before constructing a slice.
+            if extension_count > 4096 || extensions.is_null() {
+                return false;
+            }
+            std::slice::from_raw_parts(extensions, extension_count as usize)
+        };
+        if extensions.iter().any(|name| name.is_null()) {
+            return false;
+        }
+        let subset = ash::khr::portability_subset::NAME;
+        let has_subset = extensions
+            .iter()
+            .any(|&name| CStr::from_ptr(name) == subset);
         let required = required.as_ref().copied().unwrap_or_default();
+        let make = |gpu, info: &vk::DeviceCreateInfo<'_>, selected| {
+            let mut names = extensions.to_vec();
+            if !has_subset
+                && instance
+                    .enumerate_device_extension_properties(gpu)
+                    .ok()?
+                    .iter()
+                    .any(|ext| ext.extension_name_as_c_str() == Ok(subset))
+            {
+                names.push(subset.as_ptr());
+            }
+            let info = (*info).enabled_extension_names(&names);
+            // Keep VkResult and don't load an entire device table just to
+            // return the raw handle to the frontend.
+            let attempt = |info: &vk::DeviceCreateInfo<'_>| {
+                let mut device = vk::Device::null();
+                (instance.fp_v1_0().create_device)(gpu, info, ptr::null(), &mut device)
+                    .result()
+                    .map(|()| device)
+            };
+            match attempt(&info) {
+                Ok(device) => Some((device, selected)),
+                Err(vk::Result::ERROR_FEATURE_NOT_PRESENT) => {
+                    // Only remove flags we added, once. Requested features
+                    // already required by the frontend remain granted.
+                    let (retained, _) = select_features(selected, &required, &required);
+                    if retained == selected {
+                        return None;
+                    }
+                    Some((attempt(&info.enabled_features(&required)).ok()?, retained))
+                }
+                Err(_) => None,
+            }
+        };
         create(out, &instance, get, (gpu, surface), required, make)
     }
 }
 
-unsafe fn load(instance: vk::Instance, get: vk::PFN_vkGetInstanceProcAddr) -> Instance {
-    let entry = ash::StaticFn {
-        get_instance_proc_addr: get,
+unsafe fn load(
+    instance: vk::Instance,
+    get: vk::PFN_vkGetInstanceProcAddr,
+    gpu: vk::PhysicalDevice,
+    direct: bool,
+) -> Option<Instance> {
+    state().live = None;
+    let mut complete = true;
+    // SAFETY: The caller supplies a live instance and its dispatch. Check
+    // the actual pointers ash loads, before calling any aborting stubs.
+    let instance = unsafe {
+        Instance::load_with(
+            |name| {
+                let address = get(instance, name.as_ptr());
+                if address.is_none() {
+                    complete &= match name.to_bytes() {
+                        b"vkGetPhysicalDeviceProperties"
+                        | b"vkGetPhysicalDeviceFeatures"
+                        | b"vkGetPhysicalDeviceQueueFamilyProperties"
+                        | b"vkGetDeviceProcAddr" => false,
+                        b"vkEnumeratePhysicalDevices" => gpu != vk::PhysicalDevice::null(),
+                        b"vkCreateDevice" | b"vkEnumerateDeviceExtensionProperties" => !direct,
+                        _ => true,
+                    };
+                }
+                address.map_or(ptr::null(), |p| p as *const _)
+            },
+            instance,
+        )
     };
-    // SAFETY: The caller supplies a live instance and its dispatch.
-    unsafe { Instance::load(&entry, instance) }
+    complete.then_some(instance)
 }
 
 /// Preserve the frontend's requirements on every candidate.
@@ -202,15 +276,23 @@ unsafe fn create(
     get: vk::PFN_vkGetInstanceProcAddr,
     (gpu, surface): (vk::PhysicalDevice, vk::SurfaceKHR),
     required: vk::PhysicalDeviceFeatures,
-    make: impl Fn(vk::PhysicalDevice, &vk::DeviceCreateInfo<'_>) -> vk::Device,
+    make: impl Fn(
+        vk::PhysicalDevice,
+        &vk::DeviceCreateInfo<'_>,
+        VkFeatures,
+    ) -> Option<(vk::Device, VkFeatures)>,
 ) -> bool {
-    let requested = {
-        let mut state = state();
-        state.live = None;
-        state.requested
-    };
+    let requested = state().requested;
     // SAFETY: The caller supplies matching live objects and one output.
     unsafe {
+        // A failure before handoff leaves the device ours. Resolve the
+        // instance trampoline before creating anything, even if device
+        // dispatch turns out to be incomplete.
+        let Some(destroy) = get(instance.handle(), c"vkDestroyDevice".as_ptr()) else {
+            return false;
+        };
+        let destroy =
+            std::mem::transmute::<unsafe extern "system" fn(), vk::PFN_vkDestroyDevice>(destroy);
         // A null GPU asks us to choose one.
         let gpus = if gpu == vk::PhysicalDevice::null() {
             instance.enumerate_physical_devices().unwrap_or_default()
@@ -220,6 +302,9 @@ unsafe fn create(
         // RetroArch retries with a null GPU after its preferred device failed.
         // That same GPU may be first in the list (69a4f0e, vulkan_common.c:646).
         for gpu in gpus {
+            if instance.get_physical_device_properties(gpu).api_version < vk::API_VERSION_1_1 {
+                continue;
+            }
             let Some(family) = family(instance, get, gpu, surface) else {
                 continue;
             };
@@ -231,11 +316,26 @@ unsafe fn create(
             let info = vk::DeviceCreateInfo::default()
                 .queue_create_infos(&queues)
                 .enabled_features(&features);
-            let device = make(gpu, &info);
+            let Some((device, selected)) = make(gpu, &info, selected) else {
+                continue;
+            };
             if device == vk::Device::null() {
                 continue;
             }
-            let queue = Device::load(instance.fp_v1_0(), device).get_device_queue(family, 0);
+            let mut queue = vk::Queue::null();
+            if let Some(get_queue) =
+                instance.get_device_proc_addr(device, c"vkGetDeviceQueue".as_ptr())
+            {
+                let get_queue = std::mem::transmute::<
+                    unsafe extern "system" fn(),
+                    vk::PFN_vkGetDeviceQueue,
+                >(get_queue);
+                get_queue(device, family, 0, &mut queue);
+            }
+            if queue == vk::Queue::null() {
+                destroy(device, ptr::null());
+                continue;
+            }
             out.write(DeviceContext {
                 gpu,
                 device,

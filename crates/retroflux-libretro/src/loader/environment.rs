@@ -1342,8 +1342,22 @@ mod tests {
         unsafe extern "C" fn reset() {}
         // SAFETY: The descriptor contains only integers, bools and optional callbacks.
         let mut req: retro_hw_render_callback = unsafe { std::mem::zeroed() };
-        req.context_type = preferred;
+        req.context_type = RETRO_HW_CONTEXT_VULKAN;
         req.context_reset = Some(reset);
+        // The loader is installed but has no ICD. A core can try Vulkan
+        // despite the preference; refusal must leave the GLES path open.
+        // SAFETY: The in/out descriptor remains valid throughout the call.
+        assert!(!unsafe {
+            env.command(
+                None,
+                true,
+                RETRO_ENVIRONMENT_SET_HW_RENDER,
+                (&raw mut req).cast(),
+            )
+        });
+        assert!(env.hardware.is_none());
+        assert!(req.get_proc_address.is_none());
+        req.context_type = preferred;
         // SAFETY: The in/out descriptor remains valid throughout the call.
         assert!(unsafe {
             env.command(

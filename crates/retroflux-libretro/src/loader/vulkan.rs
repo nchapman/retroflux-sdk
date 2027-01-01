@@ -8,7 +8,6 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use ash::Entry;
-use retroflux_core::graphics::VkRequirements;
 
 mod abi;
 #[cfg(all(test, target_os = "linux", feature = "gpu"))]
@@ -110,12 +109,13 @@ impl Vulkan {
     }
 
     pub(super) fn for_request(reject_software: bool) -> Result<Self, String> {
-        let mut backend = Self::new()?;
-        if reject_software {
-            Context::probe_accelerated(backend.entry)?;
-            backend.reject_software = true;
-        }
-        Ok(backend)
+        Self::new()?.check_driver(reject_software)
+    }
+
+    fn check_driver(mut self, reject_software: bool) -> Result<Self, String> {
+        Context::probe(self.entry, reject_software)?;
+        self.reject_software = reject_software;
+        Ok(self)
     }
 
     pub(super) fn new() -> Result<Self, String> {
@@ -139,10 +139,7 @@ impl Vulkan {
         if self.active.is_some() {
             return Err("Vulkan context already prepared".into());
         }
-        // Imported cores request optional features through negotiation. Keep
-        // the frontend's fallback device at libretro's baseline.
-        let requirements = VkRequirements::GRAPHICS_COMPUTE;
-        let result = self.create_session(hooks, requirements);
+        let result = self.create_session(hooks);
         // Before context_reset the frontend may retry its own initialization,
         // never a core's possibly stateful instance/device callbacks.
         #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -155,23 +152,23 @@ impl Vulkan {
         {
             retroflux_core::log!("Wayland Vulkan unavailable: {error}; using offscreen Vulkan");
             self.window = None;
-            return self.create_session(hooks, requirements);
+            return self.create_session(hooks);
         }
         result
     }
 
-    fn create_session(
-        &mut self,
-        hooks: Negotiation,
-        requirements: VkRequirements,
-    ) -> Result<(), String> {
+    fn create_session(&mut self, hooks: Negotiation) -> Result<(), String> {
         #[cfg(all(target_os = "linux", feature = "gpu"))]
         let context = match &self.window {
             Some(window) => Context::new_native(self.entry, hooks, self.reject_software, window)?,
-            None => Context::new(self.entry, hooks, self.reject_software, requirements)?,
+            None => Context::new(self.entry, hooks, self.reject_software)?,
         };
         #[cfg(not(all(target_os = "linux", feature = "gpu")))]
-        let context = Context::new(self.entry, hooks, self.reject_software, requirements)?;
+        let context = Context::new(self.entry, hooks, self.reject_software)?;
+        self.start_session(context)
+    }
+
+    fn start_session(&mut self, context: Context) -> Result<(), String> {
         let readback = Readback::new(&context)?;
         let shared = Arc::new(Shared::default());
         let interface = frame::interface(

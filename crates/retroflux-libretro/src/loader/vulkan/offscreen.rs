@@ -7,7 +7,7 @@ use retroflux_core::graphics::{
 use retroflux_graphics::vulkan::VkContext;
 
 use super::frame::Source;
-use super::{Negotiation, Vulkan};
+use super::{Context, Vulkan};
 use crate::loader::offscreen::Device;
 
 struct Offscreen {
@@ -17,7 +17,7 @@ struct Offscreen {
 
 fn backend(requirements: VkRequirements) -> Result<Vulkan, String> {
     let mut backend = Vulkan::new()?;
-    backend.create_session(Negotiation::default(), requirements)?;
+    backend.start_session(Context::offscreen(backend.entry, requirements)?)?;
     Ok(backend)
 }
 
@@ -98,8 +98,7 @@ fn optional_features_are_reported_only_when_asked_for_and_available() {
 fn discarded_resize_keeps_the_last_published_vulkan_target() {
     use retroflux_core::graphics::Backend;
 
-    let mut backend = Vulkan::new().unwrap();
-    backend.prepare(Negotiation::default()).unwrap();
+    let backend = backend(VkRequirements::GRAPHICS).unwrap();
     let mut context = sdk_context(&backend, VkRequirements::GRAPHICS).unwrap();
     // SAFETY: No commands are submitted, so all slots are always retired.
     unsafe {

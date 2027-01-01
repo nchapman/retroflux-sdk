@@ -46,8 +46,9 @@ unsafe extern "system" fn properties(
     _: vk::PhysicalDevice,
     out: *mut vk::PhysicalDeviceProperties,
 ) {
-    let mut props =
-        vk::PhysicalDeviceProperties::default().device_type(vk::PhysicalDeviceType::DISCRETE_GPU);
+    let mut props = vk::PhysicalDeviceProperties::default()
+        .api_version(vk::API_VERSION_1_1)
+        .device_type(vk::PhysicalDeviceType::DISCRETE_GPU);
     props.limits.max_framebuffer_width = 1024;
     props.limits.max_framebuffer_height = 1024;
     // SAFETY: ash supplies uninitialized storage for one result.
@@ -213,7 +214,31 @@ unsafe extern "system" fn barrier(
     }
 }
 
+#[test]
+fn borrowed_device_must_meet_the_renderer_api_minimum() {
+    unsafe extern "system" fn legacy(
+        _: vk::PhysicalDevice,
+        out: *mut vk::PhysicalDeviceProperties,
+    ) {
+        // SAFETY: ash supplies storage for one result.
+        unsafe {
+            out.write(vk::PhysicalDeviceProperties::default().api_version(vk::API_VERSION_1_0))
+        };
+    }
+    let error = try_context(legacy)
+        .err()
+        .expect("reject Vulkan 1.0 despite a valid graphics queue");
+    assert!(error.to_string().contains("Vulkan 1.1"), "{error}");
+    assert!(try_context(properties).is_ok());
+}
+
 fn context() -> VkContext {
+    try_context(properties).unwrap()
+}
+
+fn try_context(
+    properties: vk::PFN_vkGetPhysicalDeviceProperties,
+) -> Result<VkContext, GraphicsError> {
     SERIAL.set(0);
     RESETS.take();
     RELEASED.take();
@@ -272,7 +297,6 @@ fn context() -> VkContext {
                 Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
             },
         )
-        .unwrap()
     }
 }
 
