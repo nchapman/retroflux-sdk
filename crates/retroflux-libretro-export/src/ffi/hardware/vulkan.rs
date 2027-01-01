@@ -140,8 +140,10 @@ pub(super) fn create(
                 result
             },
         )?
-        .with_sampler_anisotropy(
-            requirements.sampler_anisotropy && negotiation::anisotropic(api.device),
+        .with_enabled_features(
+            requirements
+                .features
+                .intersection(negotiation::enabled(api.device)),
         )
     };
     Ok(Box::new(Vulkan {
@@ -346,13 +348,10 @@ mod tests {
         assert!(needs_idle(0, 31, Some(size), (640, 480)));
     }
 
-    #[test]
-    fn validate_v5_wait_sparse_slots_and_retain_the_handoff() {
-        let mut cb = Callbacks::default();
-        cb.environment = Some(environment);
-        let mut api = Interface {
+    pub(super) fn frontend() -> Interface {
+        Interface {
             kind: 0,
-            version: 4,
+            version: 5,
             handle: ptr::null_mut(),
             instance: vk::Instance::from_raw(1),
             gpu: vk::PhysicalDevice::from_raw(2),
@@ -369,7 +368,24 @@ mod tests {
             lock_queue: wait,
             unlock_queue: wait,
             set_signal_semaphore: signal,
-        };
+        }
+    }
+
+    pub(super) fn reset(api: &Interface, video: Video, requirements: VkRequirements) {
+        let mut cb = Callbacks::default();
+        cb.environment = Some(environment);
+        RAW.set(api);
+        let result = create(video, requirements, &cb);
+        RAW.set(ptr::null());
+        result.unwrap();
+    }
+
+    #[test]
+    fn validate_v5_wait_sparse_slots_and_retain_the_handoff() {
+        let mut cb = Callbacks::default();
+        cb.environment = Some(environment);
+        let mut api = frontend();
+        api.version = 4;
         RAW.set(&api);
         assert!(interface(&cb).is_err());
         api.version = 5;

@@ -12,9 +12,14 @@ use std::{collections::BTreeMap, marker::PhantomData, rc::Rc};
 
 pub use ash;
 use ash::{Device, Instance, vk};
-use retroflux_core::graphics::{Api, Backend, Generation, GraphicsError, VkRequirements};
+use retroflux_core::graphics::{
+    Api, Backend, Generation, GraphicsError, VkFeatures, VkRequirements,
+};
 
 use crate::Acceleration;
+
+mod features;
+pub use features::select_features;
 
 /// Classify the selected physical device, not the presentation surface.
 pub fn acceleration(properties: &vk::PhysicalDeviceProperties) -> Acceleration {
@@ -111,7 +116,7 @@ pub struct VkContext {
     physical: vk::PhysicalDevice,
     device: Device,
     family: u32,
-    sampler_anisotropy: bool,
+    features: VkFeatures,
     submit: Box<Submit>,
     slots: BTreeMap<u32, Slot>,
     recording: Option<u32>,
@@ -151,7 +156,7 @@ impl VkContext {
             physical,
             device,
             family,
-            sampler_anisotropy: false,
+            features: VkFeatures::NONE,
             submit: Box::new(submit),
             slots: BTreeMap::new(),
             recording: None,
@@ -160,19 +165,26 @@ impl VkContext {
         })
     }
 
-    /// Tell the renderer whether it can use anisotropic samplers.
+    /// Report the renderer's negotiated subset. Leave empty for a borrowed
+    /// device whose creation flags are unknown.
     ///
     /// # Safety
-    /// Pass true only if the device was created with `samplerAnisotropy`.
-    pub unsafe fn with_sampler_anisotropy(mut self, enabled: bool) -> Self {
-        self.sampler_anisotropy = enabled;
+    /// Only report requested features known to be enabled on this logical
+    /// device. Physical device support alone is insufficient.
+    pub unsafe fn with_enabled_features(mut self, features: VkFeatures) -> Self {
+        self.features = features;
         self
+    }
+
+    /// Optional features available to this renderer for this generation.
+    pub fn enabled_features(&self) -> VkFeatures {
+        self.features
     }
 
     /// Whether samplers may set `anisotropyEnable`. Always false unless the
     /// renderer's requirements asked for it.
     pub fn sampler_anisotropy(&self) -> bool {
-        self.sampler_anisotropy
+        self.features.contains(VkFeatures::SAMPLER_ANISOTROPY)
     }
 
     /// Submit intermediate work on the host's graphics queue without presenting.

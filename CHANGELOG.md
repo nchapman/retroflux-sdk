@@ -13,9 +13,9 @@
 - Recompiled code can reach a third `Region` directly. `Parts::regions` and
   `Access::extra` now have three entries: leave the last one empty (`&mut []`) or
   0 without one.
-- Vulkan renderers can request anisotropic samplers with
-  `VkRequirements::with_sampler_anisotropy` and check
-  `VkContext::sampler_anisotropy`. `VkRequirements` has a new field, so build
-  it from `GRAPHICS` or `GRAPHICS_COMPUTE`.
+- Vulkan renderers can [request any subset of the 55 base device features](docs/sdk-video.md#optional-vulkan-features)
+  with `VkRequirements::with_features` and check `VkContext::enabled_features`.
+  Anisotropic samplers have dedicated shortcuts. `VkRequirements` has a new
+  `features` field, so build it from `GRAPHICS` or `GRAPHICS_COMPUTE`.
 
 See the [shared history before the split](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/CHANGELOG.md).

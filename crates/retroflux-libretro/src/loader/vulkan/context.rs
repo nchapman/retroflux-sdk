@@ -6,7 +6,10 @@ use std::ptr;
 use std::sync::Mutex;
 
 use ash::{Device, Entry, Instance, vk};
+#[cfg(feature = "vulkan")]
+use retroflux_core::graphics::VkFeatures;
 use retroflux_core::graphics::VkRequirements;
+use retroflux_graphics::vulkan::select_features;
 
 use super::abi::{DestroyDevice, DeviceContext, Negotiation};
 
@@ -23,7 +26,7 @@ pub(super) struct Context {
     pub family: u32,
     /// Known only for a device of our own, not for one that a core made.
     #[cfg(feature = "vulkan")]
-    pub sampler_anisotropy: bool,
+    pub features: VkFeatures,
 }
 
 // Also guards partial initialization: a v2 core may have allocated instance
@@ -180,7 +183,7 @@ impl Context {
                 queue: raw.queue,
                 family: raw.family,
                 #[cfg(feature = "vulkan")]
-                sampler_anisotropy: false,
+                features: VkFeatures::NONE,
             };
             if raw.queue == vk::Queue::null() || !devices.contains(&raw.gpu) {
                 return Err("core supplied an invalid Vulkan GPU or queue".into());
@@ -214,14 +217,15 @@ impl Context {
             .queue_family_index(family)
             .queue_priorities(&[1.0])];
         let mut info = vk::DeviceCreateInfo::default().queue_create_infos(&queues);
-        let mut features = vk::PhysicalDeviceFeatures::default();
-        if requirements.sampler_anisotropy {
+        let selection = (!requirements.features.is_empty()).then(|| {
             // SAFETY: The GPU belongs to this live instance.
             let available = unsafe { request.instance.get_physical_device_features(gpu) };
-            features.sampler_anisotropy = available.sampler_anisotropy;
-            info = info.enabled_features(&features);
+            select_features(requirements.features, &available, &Default::default())
+        });
+        if let Some((_, features)) = &selection {
+            info = info.enabled_features(features);
         }
-        // SAFETY: Request queue zero of a supported family and a supported feature.
+        // SAFETY: Request queue zero of a supported family and only supported features.
         let device = unsafe { request.make_device(gpu, &info) }
             .map_err(|e| format!("creating Vulkan device: {e}"))?;
         // SAFETY: The queue was requested at device creation above.
@@ -233,7 +237,7 @@ impl Context {
             queue,
             family,
             #[cfg(feature = "vulkan")]
-            sampler_anisotropy: features.sampler_anisotropy == vk::TRUE,
+            features: selection.map_or(VkFeatures::NONE, |(enabled, _)| enabled),
         })
     }
 }
@@ -816,7 +820,7 @@ mod tests {
             queue: vk::Queue::null(),
             family: 0,
             #[cfg(feature = "vulkan")]
-            sampler_anisotropy: false,
+            features: VkFeatures::NONE,
         });
         assert_eq!(
             *EVENTS.lock().unwrap(),

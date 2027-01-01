@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::PixelFormat;
 
+mod vk_features;
+pub use vk_features::VkFeatures;
+
 pub type GraphicsError = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,24 +81,28 @@ impl GlesRequirements {
 pub struct VkRequirements {
     /// Require compute commands on the same queue used for graphics.
     pub compute: bool,
-    /// Ask for the device's `samplerAnisotropy` feature. Hosts may decline,
-    /// so the context says whether it is enabled.
-    pub sampler_anisotropy: bool,
+    /// Optional features. Check the enabled subset on the renderer's context.
+    pub features: VkFeatures,
 }
 
 impl VkRequirements {
     pub const GRAPHICS: Self = Self {
         compute: false,
-        sampler_anisotropy: false,
+        features: VkFeatures::NONE,
     };
     pub const GRAPHICS_COMPUTE: Self = Self {
         compute: true,
         ..Self::GRAPHICS
     };
 
-    pub const fn with_sampler_anisotropy(mut self) -> Self {
-        self.sampler_anisotropy = true;
+    /// Add to the requested set without making any feature mandatory.
+    pub const fn with_features(mut self, features: VkFeatures) -> Self {
+        self.features = self.features.union(features);
         self
+    }
+
+    pub const fn with_sampler_anisotropy(self) -> Self {
+        self.with_features(VkFeatures::SAMPLER_ANISOTROPY)
     }
 }
 

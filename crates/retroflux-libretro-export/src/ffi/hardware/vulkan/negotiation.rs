@@ -6,24 +6,40 @@
 //! hooks only touch process-wide state and never the machine.
 use std::ffi::{c_char, c_void};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::{Mutex, MutexGuard};
 
-use retroflux_core::graphics::VkRequirements;
+use retroflux_core::graphics::{VkFeatures, VkRequirements};
 use retroflux_graphics::vulkan::ash::{
     self, Device, Instance,
     vk::{self, Handle},
 };
+use retroflux_graphics::vulkan::select_features;
 
 use super::sys::{
     self,
     vulkan::{DeviceContext, DeviceWrapper, Negotiation, NegotiationV1, VULKAN},
 };
 
-/// The live device that we made with `samplerAnisotropy`, or zero.
-static ANISOTROPIC: AtomicU64 = AtomicU64::new(0);
+// Libretro supplies no core userdata. Keep the handle and its grants together
+// across callback threads, never holding the lock over a frontend/driver call.
+struct State {
+    requested: VkFeatures,
+    live: Option<(u64, VkFeatures)>,
+}
 
-pub(super) fn anisotropic(device: vk::Device) -> bool {
-    device != vk::Device::null() && ANISOTROPIC.load(SeqCst) == device.as_raw()
+fn state() -> MutexGuard<'static, State> {
+    static STATE: Mutex<State> = Mutex::new(State {
+        requested: VkFeatures::NONE,
+        live: None,
+    });
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn enabled(device: vk::Device) -> VkFeatures {
+    match state().live {
+        Some((handle, features)) if device.as_raw() == handle => features,
+        _ => VkFeatures::NONE,
+    }
 }
 
 struct Application(vk::ApplicationInfo<'static>);
@@ -68,7 +84,11 @@ pub(in crate::ffi::hardware) fn offer(
     env: unsafe extern "C" fn(u32, *mut c_void) -> bool,
     requirements: VkRequirements,
 ) {
-    if !requirements.sampler_anisotropy {
+    *state() = State {
+        requested: VkFeatures::NONE,
+        live: None,
+    };
+    if requirements.features.is_empty() {
         return;
     }
     let mut support = [VULKAN, 0];
@@ -84,15 +104,19 @@ pub(in crate::ffi::hardware) fn offer(
         (true, 2..) => &V2,
         _ => &V1,
     };
+    state().requested = requirements.features;
     // SAFETY: The frontend only reads the table, which lives as long as we do.
-    let _accepted = unsafe {
+    let accepted = unsafe {
         env(
             sys::RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE,
             ptr::from_ref(table).cast_mut().cast(),
         )
     };
+    if !accepted {
+        state().requested = VkFeatures::NONE;
+    }
     trace!(
-        "hardware negotiation version={} accepted={_accepted}",
+        "hardware negotiation version={} accepted={accepted}",
         table.base.version
     );
 }
@@ -102,7 +126,8 @@ unsafe extern "C" fn application() -> *const vk::ApplicationInfo<'static> {
 }
 
 unsafe extern "C" fn destroy_device() {
-    ANISOTROPIC.store(0, SeqCst);
+    // The frontend may recreate the device without a new retro_load_game.
+    state().live = None;
 }
 
 unsafe extern "C" fn create_device2(
@@ -170,7 +195,7 @@ unsafe fn load(instance: vk::Instance, get: vk::PFN_vkGetInstanceProcAddr) -> In
     unsafe { Instance::load(&entry, instance) }
 }
 
-/// Like the frontend's own device, plus anisotropy where the GPU has it.
+/// Preserve the frontend's requirements on every candidate.
 unsafe fn create(
     out: *mut DeviceContext,
     instance: &Instance,
@@ -179,7 +204,11 @@ unsafe fn create(
     required: vk::PhysicalDeviceFeatures,
     make: impl Fn(vk::PhysicalDevice, &vk::DeviceCreateInfo<'_>) -> vk::Device,
 ) -> bool {
-    ANISOTROPIC.store(0, SeqCst);
+    let requested = {
+        let mut state = state();
+        state.live = None;
+        state.requested
+    };
     // SAFETY: The caller supplies matching live objects and one output.
     unsafe {
         // A null GPU asks us to choose one.
@@ -194,10 +223,8 @@ unsafe fn create(
             let Some(family) = family(instance, get, gpu, surface) else {
                 continue;
             };
-            let mut features = required;
-            features.sampler_anisotropy |= instance
-                .get_physical_device_features(gpu)
-                .sampler_anisotropy;
+            let available = instance.get_physical_device_features(gpu);
+            let (selected, features) = select_features(requested, &available, &required);
             let queues = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(family)
                 .queue_priorities(&[1.])];
@@ -217,9 +244,7 @@ unsafe fn create(
                 presentation_queue: queue,
                 presentation_family: family,
             });
-            if features.sampler_anisotropy == vk::TRUE {
-                ANISOTROPIC.store(device.as_raw(), SeqCst);
-            }
+            state().live = Some((device.as_raw(), selected));
             return true;
         }
     }

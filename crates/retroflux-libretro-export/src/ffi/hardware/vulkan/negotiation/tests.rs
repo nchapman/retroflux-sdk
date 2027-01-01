@@ -5,6 +5,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use super::*;
 
+mod renderer;
+
 const BAD: u64 = 1;
 const GOOD: u64 = 2;
 const FALLBACK: u64 = 3;
@@ -14,6 +16,7 @@ const DEVICE: u64 = 7;
 type Made = (u64, u32, bool, bool, u32);
 
 thread_local! {
+    static GRANTED: Cell<vk::PhysicalDeviceFeatures> = Cell::default();
     static REJECT: Cell<Option<u64>> = const { Cell::new(None) };
     static MADE: RefCell<Vec<Made>> = const { RefCell::new(Vec::new()) };
     static SUPPORT: Cell<Option<u32>> = const { Cell::new(None) };
@@ -24,7 +27,11 @@ thread_local! {
 fn exclusive() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    ANISOTROPIC.store(0, SeqCst);
+    SUPPORT.set(Some(2));
+    offer(
+        environment,
+        VkRequirements::GRAPHICS.with_sampler_anisotropy(),
+    );
     // Tests can share a thread.
     REJECT.set(None);
     MADE.take();
@@ -74,7 +81,10 @@ unsafe extern "system" fn features(gpu: vk::PhysicalDevice, out: *mut vk::Physic
     unsafe {
         out.write(
             vk::PhysicalDeviceFeatures::default()
+                .robust_buffer_access(true)
                 .sampler_anisotropy(gpu.as_raw() == GOOD)
+                .fragment_stores_and_atomics(true)
+                .shader_int64(gpu.as_raw() == GOOD)
                 .geometry_shader(true),
         );
     }
@@ -99,6 +109,7 @@ unsafe extern "system" fn make(
     unsafe {
         let info = &*info;
         let features = &*info.p_enabled_features;
+        GRANTED.set(*features);
         assert_eq!(features.geometry_shader, vk::FALSE);
         MADE.with_borrow_mut(|made| {
             made.push((
@@ -126,9 +137,13 @@ unsafe extern "system" fn device_proc(
 ) -> vk::PFN_vkVoidFunction {
     // SAFETY: A terminated name; only erases the matching type.
     unsafe {
-        (std::ffi::CStr::from_ptr(name) == c"vkGetDeviceQueue").then(|| {
-            std::mem::transmute::<vk::PFN_vkGetDeviceQueue, unsafe extern "system" fn()>(queue)
-        })
+        let address = match std::ffi::CStr::from_ptr(name).to_bytes() {
+            b"vkGetDeviceQueue" => queue as vk::PFN_vkGetDeviceQueue as *const c_void,
+            b"vkQueueSubmit" => renderer::submit as vk::PFN_vkQueueSubmit as *const c_void,
+            b"vkQueueWaitIdle" => renderer::idle as vk::PFN_vkQueueWaitIdle as *const c_void,
+            _ => return None,
+        };
+        std::mem::transmute::<*const c_void, vk::PFN_vkVoidFunction>(address)
     }
 }
 unsafe extern "system" fn lookup(_: vk::Instance, name: *const c_char) -> vk::PFN_vkVoidFunction {
@@ -140,6 +155,9 @@ unsafe extern "system" fn lookup(_: vk::Instance, name: *const c_char) -> vk::PF
             }
             b"vkGetPhysicalDeviceQueueFamilyProperties" => {
                 families as vk::PFN_vkGetPhysicalDeviceQueueFamilyProperties as *const c_void
+            }
+            b"vkGetPhysicalDeviceFormatProperties" => {
+                renderer::format as vk::PFN_vkGetPhysicalDeviceFormatProperties as *const c_void
             }
             b"vkGetPhysicalDeviceFeatures" => {
                 features as vk::PFN_vkGetPhysicalDeviceFeatures as *const c_void
@@ -191,16 +209,44 @@ fn the_frontends_gpu_gets_anisotropy_on_one_queue_for_everything() {
     assert_eq!((out.family, out.presentation_family), (1, 1));
     assert_eq!(out.queue.as_raw(), 110);
     assert_eq!(out.presentation_queue, out.queue);
-    assert!(anisotropic(out.device));
-    assert!(!anisotropic(vk::Device::from_raw(8)));
-    assert!(!anisotropic(vk::Device::null()));
+    assert_eq!(enabled(out.device), VkFeatures::SAMPLER_ANISOTROPY);
+    assert!(enabled(vk::Device::from_raw(8)).is_empty());
+    assert!(enabled(vk::Device::null()).is_empty());
 
     // SAFETY: No arguments, only drops the record.
     unsafe { V2.base.destroy_device.unwrap()() };
     // A later device can reuse the handle.
-    assert!(!anisotropic(out.device));
+    assert!(enabled(out.device).is_empty());
 
     assert_eq!(v2(GOOD, 3).unwrap().family, 2);
+}
+
+#[test]
+fn a_batch_survives_recreation_but_each_device_gets_only_its_supported_subset() {
+    let _guard = exclusive();
+    let request = VkRequirements::GRAPHICS
+        .with_features(VkFeatures::FRAGMENT_STORES_AND_ATOMICS)
+        .with_features(VkFeatures::SHADER_INT64);
+    offer(environment, request);
+    let first = v2(GOOD, 0).unwrap();
+    assert_eq!(enabled(first.device), request.features);
+    assert_eq!(GRANTED.get().shader_int64, vk::TRUE);
+    assert_eq!(GRANTED.get().fragment_stores_and_atomics, vk::TRUE);
+    assert_eq!(GRANTED.get().sampler_anisotropy, vk::FALSE);
+
+    // SAFETY: Drops the record, not the request for the current load.
+    unsafe { V2.base.destroy_device.unwrap()() };
+    let next = v2(FALLBACK, 0).unwrap();
+    assert_eq!(
+        enabled(next.device),
+        VkFeatures::FRAGMENT_STORES_AND_ATOMICS
+    );
+    assert_eq!(GRANTED.get().shader_int64, vk::FALSE);
+    assert_eq!(GRANTED.get().fragment_stores_and_atomics, vk::TRUE);
+
+    // A fresh offer must not inherit the last device's grants.
+    offer(environment, VkRequirements::GRAPHICS);
+    assert!(enabled(next.device).is_empty());
 }
 
 #[test]
@@ -208,7 +254,7 @@ fn a_gpu_without_the_feature_is_still_used() {
     let _guard = exclusive();
     let out = v2(FALLBACK, 0).unwrap();
     assert_eq!(MADE.take(), [(FALLBACK, 1, false, false, 0)]);
-    assert!(!anisotropic(out.device));
+    assert!(enabled(out.device).is_empty());
 }
 
 #[test]
@@ -219,7 +265,7 @@ fn only_a_missing_queue_or_device_is_declined_and_a_null_gpu_is_chosen() {
     assert_eq!(v2(0, 0).unwrap().gpu.as_raw(), GOOD);
     REJECT.set(Some(GOOD));
     assert!(v2(GOOD, 0).is_none());
-    assert!(!anisotropic(vk::Device::from_raw(DEVICE)));
+    assert!(enabled(vk::Device::from_raw(DEVICE)).is_empty());
 }
 
 #[test]
@@ -235,7 +281,7 @@ fn only_a_null_gpu_allows_retrying_creation_on_another_device() {
         MADE.take(),
         [(GOOD, 2, true, false, 0), (FALLBACK, 2, false, false, 0)]
     );
-    assert!(!anisotropic(out.device));
+    assert!(enabled(out.device).is_empty());
 }
 
 #[test]
@@ -261,7 +307,7 @@ fn version_1_keeps_the_frontends_extensions_and_features() {
             )
         });
         assert_eq!(MADE.take(), [(GOOD, 1, true, robust, 1)]);
-        assert!(anisotropic(out.device));
+        assert_eq!(enabled(out.device), VkFeatures::SAMPLER_ANISOTROPY);
     }
 }
 
@@ -287,6 +333,7 @@ unsafe extern "C" fn environment(command: u32, data: *mut c_void) -> bool {
 
 #[test]
 fn offer_the_highest_version_that_the_frontend_takes_and_only_on_request() {
+    let _guard = exclusive();
     let asked = VkRequirements::GRAPHICS.with_sampler_anisotropy();
     for (requirements, support, version) in [
         (VkRequirements::GRAPHICS, Some(2), None),

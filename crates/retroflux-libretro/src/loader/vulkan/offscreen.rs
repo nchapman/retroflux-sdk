@@ -59,18 +59,21 @@ fn sdk_context(backend: &Vulkan, requirements: VkRequirements) -> Result<VkConte
                 shared.with_queue(|| device.queue_submit(queue, submits, fence))
             },
         )?
-        .with_sampler_anisotropy(requirements.sampler_anisotropy && context.sampler_anisotropy)
+        .with_enabled_features(requirements.features.intersection(context.features))
     };
     Ok(context)
 }
 
 #[test]
 #[ignore = "requires a Vulkan device"]
-fn anisotropy_is_reported_only_when_asked_for_and_available() {
-    let asked = VkRequirements::GRAPHICS.with_sampler_anisotropy();
+fn optional_features_are_reported_only_when_asked_for_and_available() {
+    use retroflux_core::graphics::VkFeatures;
+    let asked = VkRequirements::GRAPHICS
+        .with_sampler_anisotropy()
+        .with_features(VkFeatures::FRAGMENT_STORES_AND_ATOMICS);
     let backend = backend(asked).unwrap();
     let plain = sdk_context(&backend, VkRequirements::GRAPHICS).unwrap();
-    assert!(!plain.sampler_anisotropy());
+    assert!(plain.enabled_features().is_empty());
     let context = sdk_context(&backend, asked).unwrap();
     // SAFETY: Same live instance and GPU.
     let features = unsafe {
@@ -81,6 +84,12 @@ fn anisotropy_is_reported_only_when_asked_for_and_available() {
     assert_eq!(
         context.sampler_anisotropy(),
         features.sampler_anisotropy == vk::TRUE
+    );
+    assert_eq!(
+        context
+            .enabled_features()
+            .contains(VkFeatures::FRAGMENT_STORES_AND_ATOMICS),
+        features.fragment_stores_and_atomics == vk::TRUE
     );
 }
 
