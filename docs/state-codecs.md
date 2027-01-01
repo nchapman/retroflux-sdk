@@ -46,6 +46,16 @@ bounded by the record's declared width and must use every byte.
   versions, content and settings are compatible. A version alone can't detect
   corruption. Keep inspectable debug views separate from this wire format.
 
+## Use one encoding for rollback and disk saves
+
+The built-in scalar codecs use the same little-endian bytes on every host.
+That satisfies the [rollback byte-order rule](sdk-execution.md#rollback-encoding)
+even for a big-endian guest. Use the ordinary hooks below for all contexts.
+Keep guest memory in its defined byte order: `w.bytes` copies bytes, so a
+host-native array of multi-byte words needs explicit encoding first. Write
+unused slots deterministically, for example with `w.zeros`. A portable codec
+alone doesn't guarantee complete state or deterministic replay.
+
 ## Use the SDK buffer
 
 For a fixed record set `Emulator::STATE_BYTES` to `Snapshot::SIZE` with `State`

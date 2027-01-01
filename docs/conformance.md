@@ -173,13 +173,35 @@ sessions run the rest of the route normally. The reference never rewinds.
 
 The check compares rollback bytes even without `.with_state()` at load, after
 restore and at every matching frame, alongside the usual output, memory and
-persistence checks. Predicted outputs are discarded. Predictions must fit the
-route, differ from it at least once and not shut down the machine. Prediction
-must end in the checkpoint’s AV mode: restore cannot switch modes, so a
-mismatch fails before calling the decoder. Choose an input that affects the
-guest and leave enough later frames to expose delayed effects. A passing test
-on one build doesn't verify cross-platform encoding, network transport or
-suppression of one-shot host effects.
+persistence checks. It starts the two output buffers with different bytes
+to expose unwritten fields or padding. Predicted outputs are discarded.
+Predictions must fit the route, differ from it at least once and not shut
+down the machine. Prediction must end in the checkpoint’s AV mode: restore
+cannot switch modes, so a mismatch fails before calling the decoder.
+Choose an input that affects the guest and leave enough later frames to
+expose delayed effects. A passing test on one build doesn't verify
+cross-platform encoding, network transport or suppression of one-shot host
+effects.
+
+For a [portable format](sdk-execution.md#rollback-encoding), also test a
+trusted checkpoint from a different target or a hand-checked golden vector:
+
+```rust
+Checks::<MyCore>::new(Content::Bytes(rom), &route)
+    .rollback_from(10, &predicted, &peer_checkpoint)?;
+```
+
+Capture `peer_checkpoint` with native `serialize_for(StateContext::Rollback, …)`
+after the same ten inputs, with matching content, firmware, options, initial
+storage and clock. Include all storage bytes, **not** the export header.
+The check compares the complete local checkpoint to the supplied bytes before
+prediction and reports a length mismatch or the first differing offset. On a
+match it restores the supplied bytes and checks corrected replay as above.
+Run in both directions at meaningful boundaries. Include non-symmetric values
+such as `0x1234` to expose byte swaps. Keep private checkpoints out of Git.
+[SDK CI](../.github/workflows/ci.yml) runs the codec, conformance and export
+fixtures on emulated big-endian s390x as well as the usual little-endian hosts.
+That checks the SDK fixtures, not your port's format.
 
 [RetroArch at 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/network/netplay/netplay_frontend.c#L3902-L3966)
 also restores and re-simulates corrected inputs. This native test uses SDK

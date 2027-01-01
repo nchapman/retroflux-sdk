@@ -66,21 +66,15 @@ impl Emulator for Clock {
             Step::Continue
         })
     }
-    fn serialize_for(&self, context: StateContext, dst: &mut [u8]) -> Result<(), CoreError> {
-        dst.copy_from_slice(&match context {
-            StateContext::Rollback => self.0.to_be_bytes(),
-            _ => self.0.to_le_bytes(),
-        });
+    fn serialize(&self, dst: &mut [u8]) -> Result<(), CoreError> {
+        retroflux_state::encode(&self.0, dst)?;
         Ok(())
     }
-    fn unserialize_for(&mut self, context: StateContext, src: &[u8]) -> Result<(), CoreError> {
+    fn unserialize(&mut self, src: &[u8]) -> Result<(), CoreError> {
         if src == [255; 2] {
             return Err("invalid".into());
         }
-        self.0 = match context {
-            StateContext::Rollback => u16::from_be_bytes(src.try_into()?),
-            _ => u16::from_le_bytes(src.try_into()?),
-        };
+        self.0 = retroflux_state::decode(src)?;
         Ok(())
     }
 }
@@ -96,6 +90,7 @@ thread_local! {
     static AUDIO: Cell<u32> = const { Cell::new(0) };
     static MESSAGES: Cell<u32> = const { Cell::new(0) };
     static LEVEL: Cell<u32> = const { Cell::new(0) };
+    static QUIRKS: Cell<u64> = const { Cell::new(0) };
     static CLIENT_QUERIES: Cell<u32> = const { Cell::new(0) };
     static WRONG_FORMAT: Cell<bool> = const { Cell::new(false) };
     static STOP: Cell<bool> = const { Cell::new(false) };
@@ -123,6 +118,9 @@ unsafe extern "C" fn env(cmd: u32, data: *mut c_void) -> bool {
     unsafe {
         match cmd {
             sys::RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => return true,
+            sys::RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS => {
+                QUIRKS.set(data.cast::<u64>().read())
+            }
             sys::RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL => LEVEL.set(data.cast::<u32>().read()),
             sys::RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT => data.cast::<u32>().write(CONTEXT.get()),
             sys::RETRO_ENVIRONMENT_GET_EXECUTION_PHASE
@@ -184,7 +182,7 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
     native
         .serialize_for(StateContext::Rollback, &mut original)
         .unwrap();
-    assert_eq!(original, [0x12, 0x34, 0, 0]);
+    assert_eq!(original, [0x34, 0x12, 0, 0]);
     native.rtc()[0].set(70);
     assert!(
         native
@@ -220,6 +218,13 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
         });
         CONTEXT.set(contexts[0]);
         let disk = &states[0];
+        assert_eq!(QUIRKS.get(), 0);
+        // Big-endian v1 layout, rollback tag, then the native checkpoint verbatim.
+        assert_eq!(
+            &states[3][..22],
+            b"RFXSTATE\x01\0\0\0\x02\0\0\0\x01\0\0\0\x01\x03"
+        );
+        assert_eq!(&states[3][22..], original);
         assert!(states.iter().all(|bytes| bytes.len() == disk.len()));
         retro_run();
         for (source, snapshot) in contexts.iter().zip(&states) {
@@ -231,7 +236,7 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
                         "accepted context {source} as {dest}"
                     );
                     CONTEXT.set(contexts[3]);
-                    assert_eq!(payload(&capture()), [0x12, 0x35, 0x35, 1]);
+                    assert_eq!(payload(&capture()), [0x35, 0x12, 0x35, 1]);
                 }
             }
         }
@@ -255,7 +260,7 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
         CONTEXT.set(sys::RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY);
         assert_eq!(payload(&capture()), [0x34, 0x12, 0x35, 1]);
         CONTEXT.set(sys::RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY);
-        assert_eq!(payload(&capture()), [0x12, 0x34, 0x35, 1]);
+        assert_eq!(payload(&capture()), [0x34, 0x12, 0x35, 1]);
         assert!(!retro_unserialize(legacy.as_ptr().cast(), legacy.len()));
         assert!(!retro_unserialize(original.as_ptr().cast(), original.len()));
         let original = &states[3];
@@ -265,13 +270,13 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
         invalid.clone_from(original);
         invalid[12] ^= 1; // machine size
         assert!(!retro_unserialize(invalid.as_ptr().cast(), invalid.len()));
-        assert_eq!(payload(&capture()), [0x12, 0x34, 0x35, 1]);
+        assert_eq!(payload(&capture()), [0x34, 0x12, 0x35, 1]);
         assert!(retro_unserialize(original.as_ptr().cast(), original.len()));
         assert_eq!(&capture(), original);
         PHASE.set(sys::RETRO_EXECUTION_PHASE_REPLAY);
         MASK.set(0);
         retro_run();
-        assert_eq!(payload(&capture()), [0x12, 0x35, 0x35, 1]);
+        assert_eq!(payload(&capture()), [0x35, 0x12, 0x35, 1]);
         assert_eq!(
             LAST.get(),
             Execution {

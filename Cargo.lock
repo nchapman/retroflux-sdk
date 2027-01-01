@@ -2022,6 +2022,7 @@ dependencies = [
  "retroflux-libretro-sys",
  "retroflux-recording",
  "retroflux-sdk",
+ "retroflux-state",
 ]
 
 [[package]]
