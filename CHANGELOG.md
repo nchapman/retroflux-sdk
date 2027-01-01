@@ -13,5 +13,9 @@
 - Recompiled code can reach a third `Region` directly. `Parts::regions` and
   `Access::extra` now have three entries: leave the last one empty (`&mut []`) or
   0 without one.
+- Vulkan renderers can request anisotropic samplers with
+  `VkRequirements::with_sampler_anisotropy` and check
+  `VkContext::sampler_anisotropy`. `VkRequirements` has a new field, so build
+  it from `GRAPHICS` or `GRAPHICS_COMPUTE`.
 
 See the [shared history before the split](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/CHANGELOG.md).

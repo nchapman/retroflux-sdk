@@ -43,7 +43,7 @@ fn sdk_context(backend: &Vulkan, requirements: VkRequirements) -> Result<VkConte
     let queue = context.queue;
     // SAFETY: These objects belong to the same live device and graphics queue.
     // Offscreen retains the owner through renderer and slot teardown.
-    unsafe {
+    let context = unsafe {
         VkContext::new(
             context.instance().clone(),
             context.gpu,
@@ -53,8 +53,31 @@ fn sdk_context(backend: &Vulkan, requirements: VkRequirements) -> Result<VkConte
             move |device, submits, fence| {
                 shared.with_queue(|| device.queue_submit(queue, submits, fence))
             },
-        )
-    }
+        )?
+        .with_sampler_anisotropy(requirements.sampler_anisotropy && context.sampler_anisotropy)
+    };
+    Ok(context)
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn anisotropy_is_reported_only_when_asked_for_and_available() {
+    let mut backend = Vulkan::new().unwrap();
+    backend.prepare(Negotiation::default()).unwrap();
+    let plain = sdk_context(&backend, VkRequirements::GRAPHICS).unwrap();
+    assert!(!plain.sampler_anisotropy());
+    let asked = VkRequirements::GRAPHICS.with_sampler_anisotropy();
+    let context = sdk_context(&backend, asked).unwrap();
+    // SAFETY: Same live instance and GPU.
+    let features = unsafe {
+        context
+            .instance()
+            .get_physical_device_features(context.physical())
+    };
+    assert_eq!(
+        context.sampler_anisotropy(),
+        features.sampler_anisotropy == vk::TRUE
+    );
 }
 
 #[test]

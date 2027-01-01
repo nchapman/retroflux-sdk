@@ -7,7 +7,7 @@ use ash::{
     ext::metal_objects,
     khr::{portability_enumeration, portability_subset},
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString};
 use vk::Handle;
 
@@ -15,13 +15,14 @@ use vk::Handle;
 enum Event {
     Instance(vk::InstanceCreateFlags, Vec<CString>),
     Candidate(vk::PhysicalDevice),
-    Device(vk::PhysicalDevice, u32, Vec<CString>),
+    Device(vk::PhysicalDevice, u32, Vec<CString>, bool),
     Cleanup,
     Destroy,
 }
 
 thread_local! {
     static EVENTS: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
+    static ANISOTROPY: Cell<bool> = const { Cell::new(true) };
 }
 
 unsafe fn names(list: *const *const c_char, count: u32) -> Vec<CString> {
@@ -107,6 +108,13 @@ unsafe extern "system" fn families(
     unsafe { enumerate(count, out, &[graphics, available]) };
 }
 
+unsafe extern "system" fn features(gpu: vk::PhysicalDevice, out: *mut vk::PhysicalDeviceFeatures) {
+    let features = vk::PhysicalDeviceFeatures::default()
+        .sampler_anisotropy(ANISOTROPY.get() && gpu.as_raw() == 2);
+    // SAFETY: Ash supplies one output.
+    unsafe { out.write(features) };
+}
+
 unsafe extern "system" fn device_extensions(
     _: vk::PhysicalDevice,
     _: *const c_char,
@@ -133,7 +141,13 @@ unsafe extern "system" fn device(
             info.pp_enabled_extension_names,
             info.enabled_extension_count,
         );
-        EVENTS.with_borrow_mut(|events| events.push(Event::Device(gpu, family, extensions)));
+        let anisotropy = info
+            .p_enabled_features
+            .as_ref()
+            .is_some_and(|features| features.sampler_anisotropy == vk::TRUE);
+        EVENTS.with_borrow_mut(|events| {
+            events.push(Event::Device(gpu, family, extensions, anisotropy));
+        });
     }
     vk::Result::ERROR_INITIALIZATION_FAILED
 }
@@ -156,6 +170,9 @@ unsafe extern "system" fn lookup(_: vk::Instance, name: *const c_char) -> vk::PF
             }
             b"vkGetPhysicalDeviceQueueFamilyProperties" => {
                 families as vk::PFN_vkGetPhysicalDeviceQueueFamilyProperties as *const c_void
+            }
+            b"vkGetPhysicalDeviceFeatures" => {
+                features as vk::PFN_vkGetPhysicalDeviceFeatures as *const c_void
             }
             b"vkEnumerateDeviceExtensionProperties" => {
                 device_extensions as vk::PFN_vkEnumerateDeviceExtensionProperties as *const c_void
@@ -228,11 +245,34 @@ fn declined_device_negotiation_keeps_portability_on_frontend_retry() {
             Event::Candidate(gpu),
             Event::Candidate(vk::PhysicalDevice::null()),
             #[cfg(feature = "gpu")]
-            Event::Device(gpu, 1, vec![subset.clone(), metal_objects::NAME.to_owned()]),
-            Event::Device(gpu, 1, vec![subset]),
+            Event::Device(
+                gpu,
+                1,
+                vec![subset.clone(), metal_objects::NAME.to_owned()],
+                true
+            ),
+            Event::Device(gpu, 1, vec![subset], true),
             Event::Destroy,
         ]
     );
+}
+
+#[test]
+fn our_own_device_leaves_out_an_unavailable_feature() {
+    ANISOTROPY.set(false);
+    let result = Context::new(&entry(), Negotiation::default(), false);
+    // Tests can share a thread.
+    ANISOTROPY.set(true);
+    assert!(result.is_err());
+    let asked: Vec<_> = EVENTS
+        .take()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Device(.., anisotropy) => Some(anisotropy),
+            _ => None,
+        })
+        .collect();
+    assert!(!asked.is_empty() && !asked.contains(&true));
 }
 
 #[test]

@@ -63,7 +63,7 @@ working [GL renderer](../cores/pulse/src/gl.rs) and [Vulkan renderer](../cores/p
 
 | Hook | GL Core | Vulkan |
 | --- | --- | --- |
-| `REQUIREMENTS` | `GlRequirements::core(3, 3)`, depth/stencil and origin | `VkRequirements::GRAPHICS` or `GRAPHICS_COMPUTE` on one Vulkan 1.1 queue; no optional device features assumed |
+| `REQUIREMENTS` | `GlRequirements::core(3, 3)`, depth/stencil and origin | `VkRequirements::GRAPHICS` or `GRAPHICS_COMPUTE` on one Vulkan 1.1 queue; [optional features](#optional-vulkan-features) only on request |
 | `create` | Current context and resolved `glow` entry points | Borrowed `ash` instance, physical device, device and graphics family |
 | `render` | Bind the current `GlFrame` framebuffer and draw its active extent | Record directly in the primary command buffer supplied by `VkFrame` |
 | `destroy` | Release owned resources with the original context current | Release renderer-owned resources after retirement |
@@ -74,6 +74,19 @@ pass with the image in `COLOR_ATTACHMENT_OPTIMAL`. Synchronize your own draws.
 Don't submit the buffer yourself. Key framebuffer caches by `slot()` and
 `target_id()`; a resize can replace the image in a slot. Arbitrary output
 images and custom extension negotiation aren't supported.
+
+#### Optional Vulkan features
+
+A renderer that wants anisotropic samplers adds `with_sampler_anisotropy()` to
+its `REQUIREMENTS`. It's a request, not a minimum: the GPU can lack
+`samplerAnisotropy` and a frontend can insist on its own device. Ask
+`VkContext::sampler_anisotropy()` in `create` and only then set
+`anisotropy_enable`. Stay within the device's `max_sampler_anisotropy`.
+
+An export that asks [creates the device itself](../crates/retroflux-libretro-export/src/ffi/hardware/vulkan/negotiation.rs)
+through libretro's negotiation interface, because frontends don't say what
+they enabled. RetroArch [enables nothing](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/gfx/common/vulkan_common.c#L577)
+on its own device. Exports that don't ask keep using the frontend's device.
 
 The [GL adapter](../crates/retroflux-graphics/src/gl.rs) supplies a borrowed
 draw FBO per fresh frame. Never cache it or swap the host window. Both

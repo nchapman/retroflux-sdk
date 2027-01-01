@@ -78,18 +78,33 @@ impl GlesRequirements {
 pub struct VkRequirements {
     /// Require compute commands on the same queue used for graphics.
     pub compute: bool,
+    /// Ask for the device's `samplerAnisotropy` feature. Hosts may decline,
+    /// so the context says whether it is enabled.
+    pub sampler_anisotropy: bool,
 }
 
 impl VkRequirements {
-    pub const GRAPHICS: Self = Self { compute: false };
-    pub const GRAPHICS_COMPUTE: Self = Self { compute: true };
+    pub const GRAPHICS: Self = Self {
+        compute: false,
+        sampler_anisotropy: false,
+    };
+    pub const GRAPHICS_COMPUTE: Self = Self {
+        compute: true,
+        ..Self::GRAPHICS
+    };
+
+    pub const fn with_sampler_anisotropy(mut self) -> Self {
+        self.sampler_anisotropy = true;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Api {
     Gl(GlRequirements),
     Gles(GlesRequirements),
-    /// Vulkan 1.1 graphics queue. No optional extensions or features assumed.
+    /// Vulkan 1.1 graphics queue. Optional features are only
+    /// enabled on request, and never guaranteed.
     Vulkan(VkRequirements),
 }
 

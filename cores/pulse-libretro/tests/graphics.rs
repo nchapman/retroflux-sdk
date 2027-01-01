@@ -165,7 +165,7 @@ fn native_and_exported_match_software() {
     #[cfg(feature = "vulkan")]
     compare(
         HardwareApi::Vulkan,
-        Api::Vulkan(retroflux_sdk::VkRequirements::GRAPHICS_COMPUTE),
+        Api::Vulkan(retroflux_sdk::VkRequirements::GRAPHICS_COMPUTE.with_sampler_anisotropy()),
     );
     #[cfg(all(feature = "gles", target_os = "linux"))]
     {

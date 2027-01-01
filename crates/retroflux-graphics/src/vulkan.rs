@@ -111,6 +111,7 @@ pub struct VkContext {
     physical: vk::PhysicalDevice,
     device: Device,
     family: u32,
+    sampler_anisotropy: bool,
     submit: Box<Submit>,
     slots: BTreeMap<u32, Slot>,
     recording: Option<u32>,
@@ -150,12 +151,28 @@ impl VkContext {
             physical,
             device,
             family,
+            sampler_anisotropy: false,
             submit: Box::new(submit),
             slots: BTreeMap::new(),
             recording: None,
             replaced: None,
             _owner: PhantomData,
         })
+    }
+
+    /// Tell the renderer whether it can use anisotropic samplers.
+    ///
+    /// # Safety
+    /// Pass true only if the device was created with `samplerAnisotropy`.
+    pub unsafe fn with_sampler_anisotropy(mut self, enabled: bool) -> Self {
+        self.sampler_anisotropy = enabled;
+        self
+    }
+
+    /// Whether samplers may set `anisotropyEnable`. Always false unless the
+    /// renderer's requirements asked for it.
+    pub fn sampler_anisotropy(&self) -> bool {
+        self.sampler_anisotropy
     }
 
     /// Submit intermediate work on the host's graphics queue without presenting.

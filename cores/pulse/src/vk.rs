@@ -153,7 +153,9 @@ impl PulseVk {
 }
 
 impl Renderer<VkContext, Bar> for PulseVk {
-    const REQUIREMENTS: VkRequirements = VkRequirements::GRAPHICS_COMPUTE;
+    // Nothing here is textured. Ask so that the device checks cover the
+    // negotiation of an optional feature as well.
+    const REQUIREMENTS: VkRequirements = VkRequirements::GRAPHICS_COMPUTE.with_sampler_anisotropy();
 
     fn create(context: &VkContext) -> Result<Self, GraphicsError> {
         let layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;

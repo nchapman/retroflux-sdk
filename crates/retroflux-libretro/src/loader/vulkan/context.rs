@@ -20,6 +20,9 @@ pub(super) struct Context {
     pub gpu: vk::PhysicalDevice,
     pub queue: vk::Queue,
     pub family: u32,
+    /// Known only for a device of our own, not for one that a core made.
+    #[cfg(feature = "vulkan")]
+    pub sampler_anisotropy: bool,
 }
 
 // Also guards partial initialization: a v2 core may have allocated instance
@@ -162,6 +165,8 @@ impl Context {
                 gpu: raw.gpu,
                 queue: raw.queue,
                 family: raw.family,
+                #[cfg(feature = "vulkan")]
+                sampler_anisotropy: false,
             };
             if raw.queue == vk::Queue::null() || !devices.contains(&raw.gpu) {
                 return Err("core supplied an invalid Vulkan GPU or queue".into());
@@ -194,8 +199,14 @@ impl Context {
         let queues = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(family)
             .queue_priorities(&[1.0])];
-        let info = vk::DeviceCreateInfo::default().queue_create_infos(&queues);
-        // SAFETY: Request queue zero of a supported family with no optional features.
+        // SAFETY: The GPU belongs to this live instance.
+        let available = unsafe { request.instance.get_physical_device_features(gpu) };
+        let features = vk::PhysicalDeviceFeatures::default()
+            .sampler_anisotropy(available.sampler_anisotropy == vk::TRUE);
+        let info = vk::DeviceCreateInfo::default()
+            .queue_create_infos(&queues)
+            .enabled_features(&features);
+        // SAFETY: Request queue zero of a supported family and a supported feature.
         let device = unsafe { request.make_device(gpu, &info) }
             .map_err(|e| format!("creating Vulkan device: {e}"))?;
         // SAFETY: The queue was requested at device creation above.
@@ -206,6 +217,8 @@ impl Context {
             gpu,
             queue,
             family,
+            #[cfg(feature = "vulkan")]
+            sampler_anisotropy: features.sampler_anisotropy == vk::TRUE,
         })
     }
 }
@@ -787,6 +800,8 @@ mod tests {
             gpu: vk::PhysicalDevice::null(),
             queue: vk::Queue::null(),
             family: 0,
+            #[cfg(feature = "vulkan")]
+            sampler_anisotropy: false,
         });
         assert_eq!(
             *EVENTS.lock().unwrap(),

@@ -160,6 +160,10 @@ impl Hardware {
             };
             trace!("hardware tag={context_type} version={major}.{minor} accepted={accepted}");
             if accepted {
+                #[cfg(feature = "vulkan")]
+                if let Api::Vulkan(requirements) = api {
+                    vulkan::negotiation::offer(env, requirements);
+                }
                 return Some(Self {
                     api,
                     session,

@@ -20,6 +20,8 @@ use super::{
     },
 };
 
+pub(super) mod negotiation;
+
 struct Vulkan {
     api: Interface,
     driver: Driver<VkContext>,
@@ -138,6 +140,9 @@ pub(super) fn create(
                 result
             },
         )?
+        .with_sampler_anisotropy(
+            requirements.sampler_anisotropy && negotiation::anisotropic(api.device),
+        )
     };
     Ok(Box::new(Vulkan {
         api,

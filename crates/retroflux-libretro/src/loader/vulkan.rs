@@ -28,7 +28,7 @@ mod readback;
 pub(super) mod tests;
 
 use abi::Interface;
-pub(super) use abi::Negotiation;
+pub(super) use abi::{Negotiation, read_negotiation};
 use context::Context;
 use frame::Shared;
 use readback::Readback;
