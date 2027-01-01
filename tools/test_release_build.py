@@ -58,7 +58,7 @@ class ReleaseTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def build_psx(self, symbols, profile=(), only=None):
+    def build_psx(self, symbols, profile=(), only=None, host=release.LINUX):
         if profile:
             release_source.add_instructions(self.src, release.PSX, use_pgo=True)
 
@@ -66,7 +66,7 @@ class ReleaseTests(unittest.TestCase):
         # real header checks, staging, cross-target export checks and archive handling.
         def command(args, **kwargs):
             if args[0] == "rustc":
-                stdout = "host: x86_64-unknown-linux-gnu\nrelease: 1.99.0\n"
+                stdout = f"host: {host}\nrelease: 1.99.0\n"
             elif args[0] == "cargo":
                 self.assertIn("--frozen", args)
                 self.assertIn("retroflux-psx-libretro", args)
@@ -87,7 +87,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertTrue(env["CC_aarch64_linux_android"].endswith("android24-clang"))
                 elf = bytearray(64)
                 elf[:7] = b"\x7fELF\x02\x01\x01"
-                elf[16:20] = bytes([3, 0, 183 if android else 62, 0])
+                elf[16:20] = bytes([3, 0, 183 if android or triple.startswith("aarch64-") else 62, 0])
                 pages = "-Clink-arg=-Wl,-z,max-page-size=16384"
                 self.assertEqual(pages in env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"), android)
                 if android:
@@ -101,8 +101,10 @@ class ReleaseTests(unittest.TestCase):
                     self.assertNotIn("cortex-a7", env["CARGO_ENCODED_RUSTFLAGS"])
                 (output / "libretroflux_psx_libretro.so").write_bytes(elf)
                 stdout = None
+            elif args[0] == "readelf":
+                stdout = " 0x1 (NEEDED) Shared library: [libc.so.6]\n  0x1: Name: GLIBC_2.28  Flags: none\n"
             elif args[0] == sys.executable:
-                self.assertEqual(args[-3].parent.name, "linux-x86_64")
+                self.assertEqual(args[-3].parent.name, release.binaries.HOSTS[host])
                 self.assertEqual(args[-3].name, "retroflux_psx_libretro.so")
                 self.assertEqual(args[-1], "")
                 stdout = b'["retroflux-psx", "0.2.0", "chd|cue|bin", true]'
@@ -117,7 +119,44 @@ class ReleaseTests(unittest.TestCase):
             sdk = self.work / "sdk"
             (sdk / "arm-linux-gnueabihf/libc/usr/include").mkdir(parents=True)
             options = {"use_pgo": True} if profile else {}
-            release.build(self.src, self.out, release.PSX, VERSION, self.work / "ndk", self.work, sdk, **options)
+            ndk = self.work / "ndk" if host == release.LINUX else None
+            release.build(self.src, self.out, release.PSX, VERSION, ndk, self.work, sdk if ndk else None, **options)
+
+    def test_native_linux_arm64_build_and_profile_gate_without_mac_or_android(self):
+        self.write("retroflux.toml", '[release]\nexclude_targets=["macos-arm64", "android-arm64"]')
+        self.write("libretro/pgo-aarch64.txt.gz", "profile")
+        arm64 = "aarch64-unknown-linux-gnu"
+        with patch.object(release.pgo, "rustflags", return_value=["-Cprofile-use=play"]), \
+                patch.object(release.pgo, "check") as check:
+            self.build_psx("", ["-Cprofile-use=play"], host=arm64)
+        self.assertEqual(check.call_args.args[3], arm64)
+        self.assertTrue(check.call_args.kwargs["required"])
+        with zipfile.ZipFile(self.out / "retroflux-psx-0.2.0-linux-arm64.zip") as archive:
+            self.assertIn("retroflux_psx_libretro.so", archive.namelist())
+            self.assertIn(b"chd|cue|bin", archive.read("retroflux_psx_libretro.info"))
+
+    def test_excluded_linux_host_can_still_probe_for_enabled_cross_targets(self):
+        self.write("retroflux.toml", '[release]\nexclude_targets=["linux-x86_64", "linux-armv7"]')
+        self.write("libretro/pgo-x86_64.txt.gz", "profile")
+        self.assertEqual(release.profile_checks(self.src), {"x86_64-pc-windows-msvc": True})
+        self.build_psx("".join(f"0000 T retro_{name}\n" for name in release.binaries.EXPORTS))
+        self.assertEqual([p.name for p in self.out.iterdir()], ["retroflux-psx-0.2.0-android-arm64.zip"])
+
+    def test_linux_arm64_rejects_wrong_architecture_and_android_or_new_glibc_dependencies(self):
+        elf = bytearray(64)
+        elf[:7] = bytes.fromhex("7f454c46 020101")
+        elf[16:20] = bytes.fromhex("0300 b700")
+        release.binaries.check_library(elf, "linux-arm64")
+        elf[18] = 62
+        with self.assertRaises(ValueError):
+            release.binaries.check_library(elf, "linux-arm64")
+        libc = "(NEEDED) Shared library: [libc.so.6]\n"
+        for text in (libc + "Name: GLIBC_2.34 ", libc + "Name: GLIBC_2.100 ",
+                     "(NEEDED) Shared library: [libc.so]\nName: GLIBC_2.28 ",
+                     libc + "Name: GLIBC_2.28 \n(RUNPATH) Library runpath: [/build]"):
+            with self.subTest(text=text), patch("subprocess.check_output", return_value=text), \
+                    self.assertRaisesRegex(ValueError, "Linux ARM64"):
+                release.check_linux_arm64("core.so")
 
     def test_linux_armv7_requires_elf32_arm_hard_float(self):
         elf = bytearray(52)
@@ -278,7 +317,7 @@ class ReleaseTests(unittest.TestCase):
     def test_psx_playlists_follow_target_support_not_cross_build_host(self):
         meta = tomllib.loads(PSX)
         abi = [release.PSX, VERSION, "chd|cue|bin|m3u", True]
-        for target in ("macos-arm64", "linux-x86_64", "linux-armv7", "android-arm64"):
+        for target in ("macos-arm64", "linux-x86_64", "linux-arm64", "linux-armv7", "android-arm64"):
             with self.subTest(target=target):
                 info = release.render_info(meta, release.PSX, VERSION, target, abi)
                 expected = "chd|bin" if target == "android-arm64" else abi[2]
@@ -410,7 +449,7 @@ class ReleaseTests(unittest.TestCase):
     def test_overrides_move_each_check_to_the_next_consumer(self):
         mac, windows = "aarch64-apple-darwin", "x86_64-pc-windows-msvc"
         android = release.binaries.ANDROID
-        self.assertCountEqual(release.PROFILE_CHECK_ORDER, [*release.binaries.HOSTS, android, release.ARMV7])
+        self.assertCountEqual(release.release_targets.PLATFORMS, [*release.binaries.HOSTS, android, release.ARMV7])
         self.assertEqual(release.profile_checks(self.src), {})
         for name, required in (
             ("pgo", {release.LINUX}),

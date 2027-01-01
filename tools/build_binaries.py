@@ -8,13 +8,20 @@ import subprocess
 from package_core import ANDROID_RUSTFLAGS, TARGETS, check_library
 
 
-HOSTS = {
-    "aarch64-apple-darwin": "macos-arm64",
-    "x86_64-unknown-linux-gnu": "linux-x86_64",
-    "x86_64-pc-windows-msvc": "windows-x86_64",
-}
+LINUX = "x86_64-unknown-linux-gnu"
+LINUX_ARM64 = "aarch64-unknown-linux-gnu"
 ANDROID = "aarch64-linux-android"
 ARMV7 = "armv7-unknown-linux-gnueabihf"
+# First enabled consumer of a profile checks freshness, in this order.
+PLATFORMS = {
+    LINUX: "linux-x86_64",
+    "aarch64-apple-darwin": "macos-arm64",
+    "x86_64-pc-windows-msvc": "windows-x86_64",
+    ANDROID: "android-arm64",
+    LINUX_ARM64: "linux-arm64",
+    ARMV7: "linux-armv7",
+}
+HOSTS = {triple: name for triple, name in PLATFORMS.items() if triple not in (ANDROID, ARMV7)}
 EXPORTS = set("""
     api_version init deinit get_system_info get_system_av_info set_environment
     set_video_refresh set_audio_sample set_audio_sample_batch set_input_poll

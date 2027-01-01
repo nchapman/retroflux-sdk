@@ -136,6 +136,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                + b"\x20\x0b\x02")
         for target, prefix, extension, suffix, data in [
             ("linux-x86_64", "lib", ".so", ".so", elf(62)),
+            ("linux-arm64", "lib", ".so", ".so", elf(183)),
             ("android-arm64", "lib", ".so", "_android.so", elf(183, 0x4000, 0x4000)),
             ("windows-x86_64", "", ".dll", ".dll", dll),
             ("macos-arm64", "lib", ".dylib", ".dylib", MACH),

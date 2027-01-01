@@ -27,6 +27,7 @@ mise run package:core -- \
 | --- | --- |
 | `windows-x86_64` | `retroflux_nes_libretro.dll` |
 | `linux-x86_64` | `retroflux_nes_libretro.so` |
+| `linux-arm64` (AArch64, glibc 2.28+) | `retroflux_nes_libretro.so` |
 | `linux-armv7` (ARMv7 hard-float) | `retroflux_nes_libretro.so` |
 | `macos-arm64` | `retroflux_nes_libretro.dylib` |
 | `android-arm64` | `retroflux_nes_libretro_android.so` |
@@ -34,6 +35,9 @@ mise run package:core -- \
 - Supply the distribution filename or Cargo's `lib`-prefixed Unix output
   (`libretroflux_nes_libretro.so` on Android). The script checks the shared
   library header and CPU, not exports, OS compatibility or identity.
+- Linux ARM64 and Android ARM64 both use AArch64 ELF headers. Do not
+  rename one for the other. The [release workflow](releases.md#release-platforms)
+  checks Linux dependencies and loads the library on native ARM64 Linux.
 - Link Android cores for devices with 16 KB memory pages. The script refuses
   smaller alignments. The release tools do this for you; for your own build, set
   `CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-Clink-arg=-Wl,-z,max-page-size=16384"`.

@@ -49,6 +49,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       revision: ${{ steps.identity.outputs.revision }}
+      matrix: ${{ steps.platforms.outputs.matrix }}
     steps:
       - name: Accept stable versions only
         run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
@@ -77,6 +78,11 @@ jobs:
           ref: ${{ inputs.recipe }}
           path: recipe
           persist-credentials: false
+      - name: Select release platforms from the tagged core
+        id: platforms
+        run: |
+          matrix=$(python3 -B recipe/tools/release_targets.py source)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       - name: Package complete corresponding source
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
@@ -99,9 +105,11 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, macos-15, windows-2025]
+      matrix: ${{ fromJSON(needs.source.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
+    env:
+      BUILD_ANDROID: ${{ matrix.android }}
+      BUILD_MIYOO: ${{ matrix.miyoo }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -120,12 +128,18 @@ jobs:
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           if [[ "$PGO" == true ]]; then rustup component add llvm-tools; fi
-          if [[ "$RUNNER_OS" == Linux ]]; then
+          if [[ "$BUILD_ANDROID" == true ]]; then
+            rustup target add aarch64-linux-android
+          fi
+          if [[ "$BUILD_MIYOO" == true ]]; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends pkg-config clang lld llvm
-            rustup target add aarch64-linux-android armv7-unknown-linux-gnueabihf
+            rustup target add armv7-unknown-linux-gnueabihf
             sdk=$(sh recipe/.github/miyoo-sdk.sh)
             echo "MIYOO_SDK=$sdk" >> "$GITHUB_ENV"
+          elif [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == X64 && "$PRODUCT" == retroflux-gba ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang
           fi
       - name: Build offline from the exact source archive being distributed
         env:
@@ -136,13 +150,15 @@ jobs:
           python -m tarfile -e "$root-source-vendored.tar.gz" . --filter data
           [[ $(<"$root/REVISION") == "$REVISION" ]]
           mkdir dist
-          args=()
+          args=(--version "${TAG#v}")
           if [[ "$PGO" == true ]]; then args+=(--pgo); fi
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            args+=(--android-ndk "${ANDROID_NDK_HOME:?}" --miyoo-sdk "${MIYOO_SDK:?}")
+          if [[ "$BUILD_ANDROID" == true ]]; then args+=(--android-ndk "${ANDROID_NDK_HOME:?}"); fi
+          if [[ "$BUILD_MIYOO" == true ]]; then args+=(--miyoo-sdk "${MIYOO_SDK:?}"); fi
+          if [[ "$RUNNER_OS" == Linux && "$RUNNER_ARCH" == ARM64 ]]; then
+            sh recipe/.github/linux-arm64-build.sh "$(rustc --print sysroot)" "$PWD/$root" "$PWD/dist" "$PRODUCT" "${args[@]}"
+          else
+            python -B recipe/tools/release_build.py --product "$PRODUCT" --source "$PWD/$root" --output "$PWD/dist" "${args[@]}"
           fi
-          python -B recipe/tools/release_build.py --product "$PRODUCT" --version "${TAG#v}" \
-            --source "$PWD/$root" --output "$PWD/dist" "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.runner }}

@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 import ctypes as c
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -17,7 +18,8 @@ import build_binaries as binaries
 import pgo
 import release_notices
 import release_source
-from build_binaries import ARMV7
+import release_targets
+from build_binaries import ARMV7, LINUX, LINUX_ARM64
 from package_core import NUMBER, SAVESTATE_FEATURES, regular
 
 
@@ -25,8 +27,6 @@ DC = "retroflux-dc"
 NG = "retroflux-ng"
 GENESIS = "retroflux-genesis"  # Original release tags
 MD = "retroflux-md"
-LINUX = "x86_64-unknown-linux-gnu"
-PROFILE_CHECK_ORDER = (LINUX, "aarch64-apple-darwin", "x86_64-pc-windows-msvc", binaries.ANDROID, ARMV7)
 PICO = "retroflux-pico"  # Original release tags
 P8 = "retroflux-p8"
 PSX = "retroflux-psx"
@@ -160,7 +160,7 @@ def render_info(meta, product, version, target, abi):
             raise ValueError("expected required PSX firmware scph5501.bin")
         # Linux supplies the ABI for both cross builds. Validate it before
         # removing the directory-based formats unavailable on Android.
-        if target in ("linux-x86_64", "linux-armv7", "macos-arm64", "android-arm64"):
+        if target in ("linux-x86_64", "linux-arm64", "linux-armv7", "macos-arm64", "android-arm64"):
             if extensions not in ("chd|cue|bin", "chd|cue|bin|m3u"):
                 raise ValueError("unexpected PSX extensions")
             if target == "android-arm64":
@@ -242,6 +242,8 @@ def install(product, version, target, core):
     text += (f"Load {core} with a matching libretro frontend. "
              "For RetroArch, install the library in Cores and the .info file in Core Info. "
              "Supply your own game files.\n")
+    if target == "linux-arm64":
+        text += "Use a 64-bit AArch64 Linux host with glibc 2.28 or newer, not Android.\n"
     if target == "linux-armv7":
         text += ("Linux ARM 32-bit: use an ARMv7 hard-float libretro host (Miyoo Mini / Cortex-A7). "
                  "Not x86 or Android. Static checks only.\n")
@@ -312,13 +314,28 @@ def armv7_env(env, sdk):
                 CARGO_ENCODED_RUSTFLAGS="\x1f".join([env["CARGO_ENCODED_RUSTFLAGS"], *flags]))
 
 
-def profile_checks(src):
+def check_linux_arm64(core):
+    # The native runner is newer than the handheld runtime. Check the linked
+    # artifact too, so a host-library leak can't silently raise the baseline.
+    info = subprocess.check_output(["readelf", "-W", "-d", "-V", core], text=True,
+                                   env=dict(os.environ, LC_ALL="C"), timeout=30)
+    needed = set(re.findall(r"\(NEEDED\).*\[([^\]]+)\]", info))
+    versions = re.findall(r"Name: GLIBC_([^\s]+)", info)
+    if ("libc.so.6" not in needed or any("/" in lib for lib in needed)
+            or "(RPATH)" in info or "(RUNPATH)" in info or not versions):
+        raise ValueError("expected Linux ARM64 glibc dependencies without embedded search paths")
+    for version in versions:
+        if not re.fullmatch(r"\d+(?:\.\d+)+", version) or tuple(map(int, version.split("."))) > (2, 28):
+            raise ValueError(f"Linux ARM64 requires glibc 2.28 or older imports, found GLIBC_{version}")
+
+
+def profile_checks(src, targets=None):
     """Map profiled targets to whether they must enforce the match threshold."""
     # Each runner sees the same source archive, but builds only part of the
     # release. Pick the first consumer of each file across the full matrix.
     seen = set()
     checks = {}
-    for triple in PROFILE_CHECK_ORDER:
+    for triple in release_targets.selected(src) if targets is None else targets:
         path = pgo.profile_path(src, triple)
         if path.is_file():
             checks[triple] = path not in seen
@@ -329,7 +346,8 @@ def profile_checks(src):
 def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pgo=False):
     validate_source(src, output, product, version)
     src = src.resolve()
-    use_pgo = release_source.pgo_enabled(src, use_pgo)
+    selected = release_targets.selected(src)
+    use_pgo = release_source.pgo_enabled(src, use_pgo, selected)
     instructions = (src / "REBUILD.txt").read_text(encoding="utf-8")
     if use_pgo != (release_source.PGO_BUILD in instructions):
         raise ValueError("--pgo setting must match the source archive's REBUILD.txt")
@@ -337,16 +355,16 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
     host = next((line[6:] for line in rust if line.startswith("host: ")), None)
     if host not in binaries.HOSTS or "release: 1.99.0" not in rust:
         raise ValueError("expected Rust 1.99.0 on a supported desktop host")
+    if (miyoo_sdk or ndk) and host != LINUX:
+        raise ValueError("cross targets require a Linux core build on x86-64")
     targets = {host: binaries.HOSTS[host]}
-    if miyoo_sdk:
-        if targets[host] != "linux-x86_64":
-            raise ValueError("--miyoo-sdk requires a Linux core build")
-        targets[ARMV7] = "linux-armv7"
-    if ndk:
-        if targets[host] != "linux-x86_64":
-            raise ValueError("--android-ndk requires a Linux core build")
+    if miyoo_sdk and ARMV7 in selected:
+        targets[ARMV7] = selected[ARMV7]
+    if ndk and binaries.ANDROID in selected:
         tools = ndk.resolve() / "toolchains/llvm/prebuilt/linux-x86_64/bin"
-        targets[binaries.ANDROID] = "android-arm64"
+        targets[binaries.ANDROID] = selected[binaries.ANDROID]
+    if host not in selected and len(targets) == 1:
+        raise ValueError("no enabled release targets for this build host")
 
     common = notices(src, product)
     env = binaries.build_env(src)
@@ -362,7 +380,7 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
     packages = ["--lib", "-p", product + "-libretro"]
     meta = tomllib.loads((src / "libretro/core-info.toml").read_text(encoding="utf-8"))
 
-    checks = profile_checks(src) if use_pgo else {}
+    checks = profile_checks(src, selected) if use_pgo else {}
     # Build native first. Cross builds borrow desktop metadata; never load them.
     for triple, target in targets.items():
         folder = work / target
@@ -379,12 +397,14 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
             pgo.check(src, build_env, work, triple, required=checks[triple])
             flags = "\x1f".join([build_env["CARGO_ENCODED_RUSTFLAGS"], *profile])
             build_env = dict(build_env, CARGO_ENCODED_RUSTFLAGS=flags)
-        elif use_pgo:
+        elif use_pgo and triple in selected:
             print(f"{triple}: no matching play profile; building without PGO", flush=True)
         binaries.run("cargo", "build", "--frozen", "--release", "--target", triple,
                     *packages, env=build_env, cwd=src)
         release = work / "target" / triple / "release"
         core = binaries.library(release, stem, folder, target)
+        if triple == LINUX_ARM64:
+            check_linux_arm64(core)
         if product == NG and (src / "src/m68k/NOTICE").read_bytes() not in core.read_bytes():
             raise ValueError("missing embedded Musashi notice")
         files[core.name] = core
@@ -396,6 +416,9 @@ def build_files(src, output, product, version, ndk, work, miyoo_sdk=None, use_pg
             binaries.check_exports(symbols)
         else:
             abi = probe(core, product, src, work, env)
+            if triple not in selected:
+                # Cross packages still need the native ABI, not a native ZIP.
+                continue
         files[stem + ".info"] = render_info(meta, product, version, target, abi)
         if target == "macos-arm64":
             binaries.run("codesign", "--verify", "--strict", core, cwd=folder)
