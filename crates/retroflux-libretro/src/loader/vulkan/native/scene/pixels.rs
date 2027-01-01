@@ -93,7 +93,7 @@ fn redraw_in(
 }
 
 #[test]
-#[ignore = "requires a Vulkan device; serialize with flock /tmp/retroflux-gpu.lock"]
+#[ignore = "requires a Vulkan device; on Linux run mise run sdk:graphics:mesa"]
 fn paused_menu_clears_black_then_clips_and_blends_without_a_core_frame() {
     let mut backend = Vulkan::new().unwrap();
     backend.prepare(Negotiation::default()).unwrap();
@@ -141,7 +141,7 @@ fn paused_menu_clears_black_then_clips_and_blends_without_a_core_frame() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan device; serialize with flock /tmp/retroflux-gpu.lock"]
+#[ignore = "requires a Vulkan device; on Linux run mise run sdk:graphics:mesa"]
 fn retained_active_frame_survives_core_teardown_resize_multipass_and_overlay() {
     let mut backend = Vulkan::new().unwrap();
     backend.prepare(Negotiation::default()).unwrap();
@@ -289,7 +289,7 @@ fn retained_active_frame_survives_core_teardown_resize_multipass_and_overlay() {
 }
 
 #[test]
-#[ignore = "requires a Vulkan device; serialize with flock /tmp/retroflux-gpu.lock"]
+#[ignore = "requires a Vulkan device; on Linux run mise run sdk:graphics:mesa"]
 fn retained_stripes_use_coverage_only_on_fractional_stock_axes() {
     let mut backend = Vulkan::new().unwrap();
     backend.prepare(Negotiation::default()).unwrap();

@@ -2,7 +2,7 @@ use super::*;
 use crate::loader::vulkan::{Negotiation, Readback, Vulkan, abi::Image, bench};
 
 #[test]
-#[ignore = "requires a Vulkan device; serialize with flock /tmp/retroflux-gpu.lock"]
+#[ignore = "requires a Vulkan device; on Linux run mise run sdk:graphics:mesa"]
 fn draw_active_rows_through_srgb_swizzle_to_unorm() {
     let mut backend = Vulkan::new().unwrap();
     backend.prepare(Negotiation::default()).unwrap();
