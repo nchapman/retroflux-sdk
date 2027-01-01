@@ -181,12 +181,28 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
     }
 
     fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        if self.fault == b"unwritten zero" && self.ticks == 0 {
+            bytes[0] = 42;
+            return Ok(());
+        }
         bytes.copy_from_slice(&[42, self.ticks]);
         Ok(())
     }
 
+    fn serialize_for(&self, context: StateContext, bytes: &mut [u8]) -> Result<(), CoreError> {
+        if context == StateContext::Rollback && self.fault == b"big endian" {
+            bytes.copy_from_slice(&u16::from(self.ticks).to_be_bytes());
+            return Ok(());
+        }
+        self.serialize(bytes)
+    }
+
     fn unserialize_for(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), CoreError> {
         assert_ne!(self.fault, b"dynamic AV", "incompatible decoder invoked");
+        if context == StateContext::Rollback && self.fault == b"big endian" {
+            self.ticks = u16::from_be_bytes(bytes.try_into()?).try_into()?;
+            return Ok(());
+        }
         let result = self.unserialize(bytes);
         if result.is_err() && context == StateContext::Normal && self.fault == b"broken normal hook"
         {
@@ -480,6 +496,31 @@ fn rollback_replays_only_the_prediction_window_then_resumes_retained_steps() -> 
 }
 
 #[test]
+fn rollback_from_requires_the_exact_peer_checkpoint_before_replay() -> Result<(), CoreError> {
+    let prediction = [Frame::default()];
+    let peer = checks(b"big endian");
+    // One big-endian tick followed by save RAM and RTC.
+    peer.rollback_from(1, &prediction, &[0, 1, 2, 3])?;
+    fails(
+        peer.rollback_from(1, &prediction, &[1, 0, 2, 3]),
+        "rollback frame 1 checkpoint: peer serialized state differs at offset 0x0000",
+    );
+    fails(
+        peer.rollback_from(1, &prediction, &[0, 1, 2, 4]),
+        "peer serialized state differs at offset 0x0003",
+    );
+    fails(
+        peer.rollback_from(1, &prediction, &[0, 1]),
+        "peer serialized state differs: 4 vs 2 bytes",
+    );
+    fails(
+        checks(b"replay audio").rollback_from(1, &prediction, &[42, 1, 2, 3]),
+        "rollback frame 2: Audio:",
+    );
+    Ok(())
+}
+
+#[test]
 fn rollback_requires_deterministic_state_and_a_real_correction() {
     let prediction = [Frame::default()];
     fails(
@@ -494,6 +535,10 @@ fn rollback_requires_deterministic_state_and_a_real_correction() {
     fails(
         checks(b"nondeterministic").rollback(1, &prediction),
         "rollback frame 0: serialized state differs",
+    );
+    fails(
+        checks(b"unwritten zero").rollback(1, &prediction),
+        "rollback frame 0: serialized state differs at offset 0x0001",
     );
     fails(checks(b"").rollback(1, &[]), "different predicted input");
     fails(

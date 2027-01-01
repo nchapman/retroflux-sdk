@@ -297,8 +297,10 @@ pub trait Emulator: Sized {
     }
 
     /// Encode the same fixed number of machine bytes for a particular use.
-    /// Override alongside [`Self::unserialize_for`] if rollback needs a different
-    /// wire format. The SDK handles battery, clock and component storage.
+    /// The default reuses [`Self::serialize`]. One portable format can satisfy
+    /// [`StateContext::Rollback`] and ordinary saves. Override alongside
+    /// [`Self::unserialize_for`] for context-specific encodings. The SDK
+    /// appends battery, clock and component storage verbatim for temporary states.
     fn serialize_for(&self, _context: StateContext, bytes: &mut [u8]) -> Result<(), CoreError> {
         self.serialize(bytes)
     }

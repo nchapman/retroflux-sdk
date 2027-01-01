@@ -30,6 +30,20 @@ Start with a concrete use case. Before adding a public API, ask:
 For example, [snapshot codecs](state-codecs.md) handle byte layout. A core
 chooses which state to encode, and a host decides when to save it.
 
+### Specify the guarantee, then test it
+
+Define precisely what a caller can observe and rely on. Leave implementation
+choices to the core author unless interoperability depends on them. Build
+verification tools that test the guarantee directly, on the kinds of machines
+where it could fail.
+
+For example, [rollback](sdk-execution.md#rollback-encoding) requires compatible
+peers to produce identical checkpoint bytes, restore each other's checkpoints
+and replay corrected inputs identically. The core chooses a fixed byte order.
+Requiring big-endian integers wouldn't catch an unwritten byte or a missing
+timer. [Compare checkpoints and replay](conformance.md#replay-corrected-inputs)
+across hosts with different byte orders instead.
+
 ### Trace a capability across the platform
 
 Start with two small examples: how a core author uses the capability and how

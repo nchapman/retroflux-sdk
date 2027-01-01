@@ -116,7 +116,29 @@ impl<'a, E: Emulator> Checks<'a, E> {
     /// Run `predicted` after `at` inputs, then restore the other session's
     /// rollback checkpoint and replay that window with the route's inputs.
     /// Require deterministic rollback bytes even without `.with_state()`.
+    /// Use [`Self::rollback_from`] to check a second host's encoding.
     pub fn rollback(&self, at: usize, predicted: &[Frame]) -> Result<(), CoreError> {
+        self.check_rollback(at, predicted, None)
+    }
+
+    /// Like [`Self::rollback`], but require an exact match with a trusted native
+    /// [`StateContext::Rollback`] checkpoint after the same `at` inputs, then
+    /// restore it. Include the storage suffix, not a libretro export header.
+    pub fn rollback_from(
+        &self,
+        at: usize,
+        predicted: &[Frame],
+        checkpoint: &[u8],
+    ) -> Result<(), CoreError> {
+        self.check_rollback(at, predicted, Some(checkpoint))
+    }
+
+    fn check_rollback(
+        &self,
+        at: usize,
+        predicted: &[Frame],
+        checkpoint: Option<&[u8]>,
+    ) -> Result<(), CoreError> {
         if E::STATE_SUPPORT != StateSupport::Deterministic {
             return Err("rollback: requires StateSupport::Deterministic".into());
         }
@@ -132,7 +154,13 @@ impl<'a, E: Emulator> Checks<'a, E> {
         }
         self.run(
             "rollback",
-            Some((at, Change::Rollback(predicted))),
+            Some((
+                at,
+                Change::Rollback {
+                    predicted,
+                    checkpoint,
+                },
+            )),
             Machine::step,
         )
     }
@@ -223,7 +251,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
         let mut right =
             Machine::load(self).map_err(|e| format!("{name} frame 0 candidate: {e}"))?;
         let replay = match change {
-            Some((at, Change::Rollback(inputs))) => Some(at..at + inputs.len()),
+            Some((at, Change::Rollback { predicted, .. })) => Some(at..at + predicted.len()),
             _ => None,
         };
         for frame in 0..=self.frames.len() {
@@ -261,7 +289,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
             {
                 self.change(at, action, &mut left, &mut right)
                     .map_err(|e| match action {
-                        Change::Rollback(_) => format!("{name} frame {frame} checkpoint: {e}"),
+                        Change::Rollback { .. } => format!("{name} frame {frame} checkpoint: {e}"),
                         _ => format!("{name} frame {frame} during {action:?}: {e}"),
                     })?;
             }
@@ -277,8 +305,14 @@ impl<'a, E: Emulator> Checks<'a, E> {
         right: &mut Machine<E>,
     ) -> Result<(), CoreError> {
         match action {
-            Change::Rollback(predicted) => {
-                let state = left.state_for(StateContext::Rollback)?;
+            Change::Rollback {
+                predicted,
+                checkpoint,
+            } => {
+                let local = left.state_for(StateContext::Rollback, 0)?;
+                if let Some(peer) = checkpoint {
+                    equal_state(&local, peer).map_err(|e| format!("peer {e}"))?;
+                }
                 // Discard predicted presentations, including the image a repeat would use.
                 let mut capture = right.capture.clone();
                 for (i, mut input) in predicted.iter().copied().enumerate() {
@@ -301,7 +335,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
                 right.check_restore_mode(left, "prediction ended in")?;
                 right
                     .session
-                    .unserialize_for(StateContext::Rollback, &state)?;
+                    .unserialize_for(StateContext::Rollback, checkpoint.unwrap_or(&local))?;
             }
             Change::Reset(expected) => {
                 right.session.reset()?;
@@ -346,7 +380,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
         // No output from the preceding step belongs to this new boundary.
         left.capture.begin();
         right.capture.begin();
-        self.compare(left, right, matches!(action, Change::Rollback(_)))
+        self.compare(left, right, matches!(action, Change::Rollback { .. }))
     }
 
     fn compare(
@@ -376,14 +410,16 @@ impl<'a, E: Emulator> Checks<'a, E> {
             equal(channel, &b, &candidate.read(&right.session)?)?;
         }
         persistence::compare(&left.session, &right.session, self.memory)?;
-        if rollback {
+        // Different initial contents expose unwritten bytes, including padding.
+        for context in rollback
+            .then_some(StateContext::Rollback)
+            .into_iter()
+            .chain(self.state)
+        {
             equal_state(
-                &left.state_for(StateContext::Rollback)?,
-                &right.state_for(StateContext::Rollback)?,
+                &left.state_for(context, 0)?,
+                &right.state_for(context, 0xff)?,
             )?;
-        }
-        if let Some(context) = self.state {
-            equal_state(&left.state_for(context)?, &right.state_for(context)?)?;
         }
         Ok(())
     }
@@ -391,7 +427,10 @@ impl<'a, E: Emulator> Checks<'a, E> {
 
 #[derive(Clone, Copy, Debug)]
 enum Change<'a> {
-    Rollback(&'a [Frame]),
+    Rollback {
+        predicted: &'a [Frame],
+        checkpoint: Option<&'a [u8]>,
+    },
     Reset(Reset),
     Restore,
     Rewind(usize),
@@ -448,14 +487,14 @@ impl<E: Emulator> Machine<E> {
             .capture_state(&mut self.capture.host(&mut Frame::default()))
     }
 
-    fn state_for(&self, context: StateContext) -> Result<Vec<u8>, CoreError> {
+    fn state_for(&self, context: StateContext, fill: u8) -> Result<Vec<u8>, CoreError> {
         let size = self.session.state_bytes_for(context);
         if size == 0 && context != StateContext::Normal {
             return Err(format!("{context:?} state unavailable or oversized")
                 .to_lowercase()
                 .into());
         }
-        let mut bytes = vec![0; size];
+        let mut bytes = vec![fill; size];
         self.session.serialize_for(context, &mut bytes)?;
         Ok(bytes)
     }

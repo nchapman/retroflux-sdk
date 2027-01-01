@@ -70,16 +70,20 @@ pub enum StateSupport {
     /// Complete local snapshots in temporary contexts. A host that uses
     /// `Normal` for rewind still leaves persistent storage untouched.
     Serialized,
-    /// Also safe to replay across peers. Requires portable, deterministic states
-    /// and big-endian integers in the rollback encoding. Verify before opting in.
+    /// Corrected inputs replay identically across compatible peers. Requires
+    /// [`StatePortability::Portable`] and canonical [`StateContext::Rollback`]
+    /// bytes. Verify both the encoding and replay before opting in.
     Deterministic,
 }
 
 /// Additional restrictions on transferring snapshots. Fixed for the core.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StatePortability {
+    /// Compatible builds can exchange states across host architectures.
+    /// A fixed little- or big-endian encoding is not an endian restriction.
     #[default]
     Portable,
+    /// Loading requires the same host byte order as saving.
     SameEndian,
     SamePlatform,
     /// All raw snapshots are local to the originating load. Persistent
@@ -98,6 +102,12 @@ pub enum StateContext {
     SameInstance,
     /// Runahead in another instance of the same binary.
     SameBinary,
-    /// Peer rollback. No pointers; encode integers in big-endian order.
+    /// Peer rollback. The same checkpoint must encode identically on compatible
+    /// hosts, including storage. Use fixed widths and a documented byte order
+    /// (little or big), independent of the host. Write every byte, including
+    /// padding. Never serialize host pointers or native struct layouts.
+    ///
+    /// Unlike libretro's big-endian-only wording, Retroflux accepts either
+    /// fixed order. Export preserves the core's bytes without conversion.
     Rollback,
 }

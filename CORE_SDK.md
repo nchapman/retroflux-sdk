@@ -298,8 +298,10 @@ in an emulator.
   sizes from third-party libretro cores; that doesn't change the SDK contract.
 - **Execution and rollback.** `frame.execution()` reports host intent and
   pacing. Set `STATE_SUPPORT` beyond `Basic` only after verifying temporary
-  snapshots. See [execution and state contracts](docs/sdk-execution.md) for
-  output suppression, complete checkpoints and netplay readiness.
+  snapshots. For `Deterministic`, [rollback checkpoints](docs/sdk-execution.md#rollback-encoding)
+  must match byte for byte across compatible hosts. Fixed little-endian and
+  big-endian formats both qualify. Verify [corrected-input replay](docs/conformance.md#replay-corrected-inputs)
+  separately.
 - **Options.** The SDK supports configurable cores. For Retroflux's own
   emulators, [reserve settings for player needs](docs/design.md#make-the-engineering-decisions);
   don't expose competing audio algorithms or accuracy levels.

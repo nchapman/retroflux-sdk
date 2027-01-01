@@ -92,9 +92,10 @@ have identical metadata without checking them.
 - With `savestate = true`, the optional `savestate_features` string must
   match the port's `Emulator::STATE_SUPPORT`: `"basic"` (`StateSupport::Basic`,
   ordinary saves), `"serialized"` (`Serialized`, complete local temporary
-  snapshots) or `"deterministic"` (`Deterministic`, portable replay
-  across peers). Declare this manually: `retro_get_system_info` has no field
-  for the level. Check [RetroArch's rewind and runahead limits](sdk-execution.md#retroarch-compatibility).
+  snapshots) or `"deterministic"` (`Deterministic`, [portable checkpoints](sdk-execution.md#rollback-encoding)
+  and corrected-input replay across peers). Declare this manually:
+  `retro_get_system_info` has no field for the level.
+  Check [RetroArch's rewind and runahead limits](sdk-execution.md#retroarch-compatibility).
   With `savestate = false`, omit `savestate_features`.
 - Optional: `manufacturer`, `systemid`, `license`, string arrays `authors`
   and `database`, and one `[[firmware]]` table per file with `name`,

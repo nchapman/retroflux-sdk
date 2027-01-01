@@ -67,7 +67,7 @@ A zero `state_bytes()` always means unsupported.
 |---|---|---|
 | `Basic` (default) | `Normal` | Ordinary snapshots only. Export signals incomplete frame-sensitive state. |
 | `Serialized` | Also `SameInstance` and `SameBinary` | Complete snapshots when the host requests a temporary context. |
-| `Deterministic` | Also `Rollback` | Corrected input replay across peers. Portable, pointer-free, big-endian integers on the wire. |
+| `Deterministic` | Also `Rollback` | Corrected input replay and [identical checkpoint bytes](#rollback-encoding) across compatible peers. |
 
 `STATE_PORTABILITY` defaults to `Portable`. Declare `SameEndian`, `SamePlatform`
 or `SameSession` for restricted formats. The last excludes second-instance
@@ -86,8 +86,7 @@ Use the ordinary `serialize` and `unserialize` hooks if the same encoding
 works everywhere. Override `serialize_for` and `unserialize_for` together for
 context-specific encodings. The machine payload has exactly `state_bytes()`
 bytes in every context. Include all machine-owned live memory and drive state;
-control clocks and randomness. The SDK cannot infer missing data or convert
-opaque bytes to network byte order. See the [working export fixture](../crates/retroflux-libretro-export/tests/execution.rs).
+control clocks and randomness. The SDK cannot infer missing data.
 
 Normal saves leave SDK-managed persistent storage alone. For temporary states
 the SDK appends battery RAM, RTC and active component saves in declaration
@@ -96,10 +95,34 @@ complete snapshot must fit 256 MiB. Use the same context, content, layouts,
 firmware, options and compatible build when restoring. `state_bytes_for` is
 zero for unavailable contexts. Do not feed temporary states to normal restore.
 
+### Rollback encoding
+
+For the same checkpoint, compatible peers **must produce identical bytes**
+and **must be able to restore each other's bytes**. This includes the storage
+suffix. After restore, replaying the same inputs must reproduce the same
+guest behavior and checkpoints. A successful local round trip isn't enough.
+
+- Specify field widths, order and byte order for each format version. Encode
+  multi-byte integers in a fixed little- or big-endian order, never host order.
+  For example, `0x1234` is always `34 12` in a little-endian field, even on a
+  big-endian host. This is a format decision, not a per-peer option.
+- Write every byte, including reserved space and unused slots. Don't persist
+  host pointers, native struct layouts or platform-sized fields. Encode guest
+  addresses at their defined widths. Preserve byte-addressed guest RAM as
+  bytes; convert host-native words explicitly.
+- The SDK copies storage verbatim. Its contents must also be portable.
+  [`retroflux-state`](state-codecs.md#use-one-encoding-for-rollback-and-disk-saves)
+  already writes fixed little-endian scalars. No second codec or `SameEndian`
+  restriction is needed for that choice.
+
+### Export layout
+
 The [libretro ABI](../crates/retroflux-libretro-sys/libretro.h#L10013-L10043)
 forbids growing `retro_serialize_size` after load. The exporter reserves the
 largest layout throughout the load. For loads with temporary states it adds
 a versioned header identifying the context, machine size and storage layout.
+The header's multi-byte fields are big-endian. The [exporter](../crates/retroflux-libretro-export/src/ffi/states.rs)
+does not convert the machine payload or storage. See the [little-endian example](../crates/retroflux-libretro-export/tests/execution.rs).
 Ordinary captures zero-fill unused space. The exporter rejects a mismatched
 header before calling the core. Native snapshots don't have this wrapper.
 The 256 MiB export limit includes the header; if it won't fit, only ordinary
@@ -109,6 +132,17 @@ indistinguishable from a truncated header for this layout. Padded snapshots
 require a valid header.
 
 ### RetroArch compatibility
+
+Retroflux deliberately accepts more encodings than the
+[libretro header](../crates/retroflux-libretro-sys/libretro.h#L7815-L7827),
+which requires big-endian integers for rollback. Choose big-endian if literal
+compliance is required. The rule appeared in a [documentation update](https://github.com/libretro/RetroArch/pull/15641),
+not the [original context API](https://github.com/libretro/RetroArch/pull/14101).
+RetroArch at `4e43908` [stores the core payload](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/network/netplay/netplay_frontend.c#L8816-L8834),
+[checksums its bytes](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/network/netplay/netplay_frontend.c#L2660-L2679)
+and [passes it back to the core](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/network/netplay/netplay_frontend.c#L8736-L8744)
+without interpreting individual fields. Its [endian restriction](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/network/netplay/netplay_frontend.c#L1340-L1351)
+concerns incompatible **hosts**, not the choice of a fixed encoding.
 
 RetroArch 1.22.2 [normally requires Serialized for rewind and Deterministic
 for runahead](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/core_info.c#L2831-L2876).
@@ -126,5 +160,6 @@ Eligibility does not tell you which context it actually requests:
 
 Before advertising deterministic support, run the native
 [corrected-input check](conformance.md#replay-corrected-inputs) on meaningful
-routes and verify the packaged export with real peers. The ordinary Lab
-export check doesn't request special states or prove network interoperability.
+routes and verify the packaged export with real peers. The SDK's libretro
+importer requests ordinary states. Lab's export check and generated metadata
+don't verify rollback or network interoperability.
