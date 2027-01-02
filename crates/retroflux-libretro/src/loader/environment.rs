@@ -58,6 +58,7 @@ pub(super) struct Environment {
     pub(super) state_context: retro_savestate_context,
     pub(super) context_queried: bool,
     pub(super) phase: retro_execution_phase,
+    pub(super) replay_muted: bool,
     pub(super) allow_override: bool,
     pub(super) log_level: super::CoreLogLevel,
     pub(super) pacing: Pacing,
@@ -149,6 +150,7 @@ impl Environment {
             state_context: RETRO_SAVESTATE_CONTEXT_NORMAL,
             context_queried: false,
             phase: RETRO_EXECUTION_PHASE_RETAINED,
+            replay_muted: false,
             allow_override: false,
             log_level: super::CoreLogLevel::Info,
             pacing: Pacing::Unblocked,
@@ -189,6 +191,19 @@ impl Environment {
         retro_throttle_state { mode, rate }
     }
 
+    pub(super) fn av_info(av: retro_system_av_info) -> AvInfo {
+        let g = av.geometry;
+        AvInfo {
+            geometry: Geometry {
+                width: g.base_width,
+                height: g.base_height,
+                aspect_ratio: (g.aspect_ratio > 0.0).then_some(g.aspect_ratio),
+            },
+            frames_per_second: av.timing.fps,
+            sample_rate_hz: av.timing.sample_rate,
+        }
+    }
+
     pub(super) fn configure(&mut self, sink: &mut dyn AvSink, av: retro_system_av_info) -> bool {
         let g = av.geometry;
         #[cfg(vulkan_host)]
@@ -199,20 +214,11 @@ impl Environment {
         {
             return false;
         }
-        let t = av.timing;
         if g.base_width > g.max_width || g.base_height > g.max_height || !g.aspect_ratio.is_finite()
         {
             return false;
         }
-        let info = AvInfo {
-            geometry: Geometry {
-                width: g.base_width,
-                height: g.base_height,
-                aspect_ratio: (g.aspect_ratio > 0.0).then_some(g.aspect_ratio),
-            },
-            frames_per_second: t.fps,
-            sample_rate_hz: t.sample_rate,
-        };
+        let info = Self::av_info(av);
         if !info.is_valid() {
             return false;
         }
@@ -527,10 +533,15 @@ impl Environment {
                     return true;
                 }
                 RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE => {
-                    // Muted and headless runs still count source output.
+                    // Ordinary headless runs count source output. Only explicit
+                    // masked replay mirrors RetroArch's disabled AV flags.
                     if !data.is_null() {
                         data.cast::<retro_av_enable_flags>()
-                            .write(RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO);
+                            .write(if self.replay_muted {
+                                0
+                            } else {
+                                RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO
+                            });
                     }
                     return true;
                 }

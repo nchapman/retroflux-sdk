@@ -215,6 +215,39 @@ fn rejects_ordinary_only_states_and_incomplete_checkpoint_restores() {
 }
 
 #[test]
+fn checkpoint_context_query_must_come_from_the_decoder_not_av_refresh() {
+    failed(
+        diagnostic("state-context-checkpoints-av-query", 2).arg("--require-checkpoints"),
+        "did not query the savestate context",
+    );
+}
+
+#[test]
+fn checkpoint_mode_must_match_across_capture_and_restore() {
+    for (scenario, expected_local) in [
+        ("capture-mode", 0),
+        ("warm-mode", 2),
+        ("spec-mode", 1),
+        ("restore-mode", 1),
+    ] {
+        let dir = support::TestDir::new("checkpoint-mode");
+        let trace = dir.0.join("trace");
+        failed(
+            diagnostic(&format!("state-context-checkpoints-{scenario}"), 2)
+                .env("RETROFLUX_TRACE", &trace)
+                .arg("--require-checkpoints"),
+            "incompatible checkpoint AV mode",
+        );
+        let events = fs::read_to_string(trace).unwrap();
+        assert_eq!(
+            events.matches("checkpoint restore=1").count(),
+            expected_local
+        );
+        assert!(!events.contains("checkpoint restore=2"));
+    }
+}
+
+#[test]
 fn rollback_transfers_a_peer_checkpoint_and_replays_only_corrected_frames() {
     let dir = support::TestDir::new("rollback-trace");
     let trace = dir.0.join("trace");
@@ -238,8 +271,36 @@ fn rollback_transfers_a_peer_checkpoint_and_replays_only_corrected_frames() {
         3
     );
     assert!(!before.contains("phase=1"));
-    assert_eq!(after.matches("phase=1").count(), 3);
-    assert!(after.rsplit_once("phase=1").unwrap().1.contains("phase=0"));
+    for mask in [0, 3] {
+        assert_eq!(after.matches(&format!("phase=1 mask={mask}")).count(), 6);
+    }
+    assert!(
+        after
+            .rsplit_once("phase=1")
+            .unwrap()
+            .1
+            .contains("phase=0 mask=3")
+    );
+}
+
+#[test]
+fn rollback_detects_input_dropped_on_replay() {
+    failed(
+        diagnostic("state-context-checkpoints-neutral", 2).arg("--require-rollback"),
+        "rollback frame 3: checkpoint differs",
+    );
+}
+
+#[test]
+fn rollback_detects_masked_state_drift_and_checks_the_retained_tail() {
+    failed(
+        diagnostic("state-context-checkpoints-muted", 2).arg("--require-rollback"),
+        "rollback frame 3: checkpoint differs",
+    );
+    failed(
+        diagnostic("state-context-checkpoints-muted-tail", 2).arg("--require-rollback"),
+        "rollback frame 6: output differs",
+    );
 }
 
 #[test]

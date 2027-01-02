@@ -24,7 +24,7 @@ impl ExportStateFormat {
             machine,
             layout: Vec::new(),
         };
-        let complete = session.state_bytes_for(StateContext::SameInstance);
+        let complete = session.checkpoint_capacity();
         if complete == 0 {
             return format;
         }
@@ -72,16 +72,40 @@ impl ExportStateFormat {
     /// Write the matching header and return the payload area in a zeroed
     /// buffer. Use only the first `session.state_bytes_for(context)` bytes.
     pub fn output<'a>(&self, context: StateContext, bytes: &'a mut [u8]) -> Option<&'a mut [u8]> {
+        let (payload, commit) = self.prepare_output(context, bytes)?;
+        commit();
+        Some(payload)
+    }
+
+    /// Prepare a zeroed buffer for a fallible capture. Call the returned
+    /// function only on success; dropping it leaves a framed state invalid.
+    /// Ordinary-only cores have no header to commit.
+    pub fn prepare_output<'a>(
+        &self,
+        context: StateContext,
+        bytes: &'a mut [u8],
+    ) -> Option<(&'a mut [u8], impl FnOnce() + use<'a>)> {
         if bytes.len() != self.capacity || self.capacity == 0 {
             return None;
         }
-        if !self.temporary() {
-            return (context == StateContext::Normal).then_some(bytes);
-        }
-        let (header, rest) = bytes.split_at_mut(self.layout.len());
-        header.copy_from_slice(&self.layout);
-        rest[0] = tag(context);
-        Some(&mut rest[1..])
+        let (marker, payload) = if self.temporary() {
+            // Keep the layout prefix so even a truncated capture can't pass
+            // as a legacy raw state. No context accepts the pending tag.
+            let (header, rest) = bytes.split_at_mut(self.layout.len());
+            header.copy_from_slice(&self.layout);
+            let (marker, payload) = rest.split_first_mut()?;
+            *marker = u8::MAX;
+            (Some(marker), payload)
+        } else if context == StateContext::Normal {
+            (None, bytes)
+        } else {
+            return None;
+        };
+        Some((payload, move || {
+            if let Some(marker) = marker {
+                *marker = tag(context);
+            }
+        }))
     }
 
     pub fn accepts_size(&self, len: usize) -> bool {

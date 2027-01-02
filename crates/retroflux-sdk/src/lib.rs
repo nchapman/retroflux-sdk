@@ -288,7 +288,15 @@ pub trait Emulator: Sized {
         Self::STATE_BYTES
     }
 
-    /// Restrict [`StateContext::Rollback`] for the current load and live options.
+    /// Restrict all temporary checkpoints, including rollback, when a live
+    /// configuration depends on unsaved history (e.g. interframe blending).
+    /// This side-effect-free query does not affect ordinary saves or the
+    /// export's fixed capacity. It cannot promote [`Self::STATE_SUPPORT`].
+    fn checkpoints_available(&self) -> bool {
+        true
+    }
+
+    /// Further restrict [`StateContext::Rollback`] for the current load and live options.
     /// For example, return `false` when a cartridge uses a real-time clock
     /// rather than emulated time. This cannot promote weaker [`Self::STATE_SUPPORT`]
     /// or relax the portability requirement for [`StateSupport::Deterministic`].

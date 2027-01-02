@@ -745,13 +745,11 @@ impl<E: Emulator> Export<E> {
     /// Non-null `data` must be exclusively writable for `len` bytes in a
     /// single allocation, disjoint from core storage.
     pub unsafe fn serialize(&self, data: *mut c_void, len: usize) -> bool {
-        self.call(Operation::Active, |state| {
-            let Some(machine) = &mut state.machine else {
-                return false;
-            };
+        let commit = self.call(Operation::Active, |state| {
+            let machine = state.machine.as_mut()?;
             let size = machine.states.capacity();
             if data.is_null() || size == 0 || len < size || len > isize::MAX as usize {
-                return false;
+                return None;
             }
             // SAFETY: the checked output range is exclusive per contract. C may
             // supply uninitialized memory, so initialize it before borrowing.
@@ -760,16 +758,23 @@ impl<E: Emulator> Export<E> {
                 std::slice::from_raw_parts_mut(data.cast(), size)
             };
             let context = machine.queries.state_context(&state.callbacks);
+            let (payload, commit) = machine.states.prepare_output(context, bytes)?;
             let used = machine.session.state_bytes_for(context);
-            let Some(payload) = machine.states.output(context, bytes) else {
-                return false;
-            };
-            used != 0
-                && machine
-                    .session
-                    .serialize_for(context, &mut payload[..used])
-                    .is_ok()
-        })
+            if used == 0 {
+                return None;
+            }
+            machine
+                .session
+                .serialize_for(context, payload.get_mut(..used)?)
+                .ok()?;
+            Some(commit)
+        });
+        // The call guard can still reject a successful codec after reentry.
+        let Some(commit) = commit else {
+            return false;
+        };
+        commit();
+        true
     }
 
     /// # Safety

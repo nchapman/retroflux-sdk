@@ -151,6 +151,10 @@ impl<E: Emulator> Emulator for Probe<E> {
         self.0.state_bytes()
     }
 
+    fn checkpoints_available(&self) -> bool {
+        self.0.checkpoints_available()
+    }
+
     fn rollback_available(&self) -> bool {
         self.0.rollback_available()
     }

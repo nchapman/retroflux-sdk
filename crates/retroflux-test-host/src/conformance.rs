@@ -140,6 +140,8 @@ impl<'a, E: Emulator> Checks<'a, E> {
 
     /// Run `predicted` after `at` inputs, then restore the other session's
     /// rollback checkpoint and replay that window with the route's inputs.
+    /// Check visible replay, then repeat with fresh sessions and both outputs
+    /// disabled during replay. Leave a retained tail to check resumed output.
     /// Require deterministic rollback bytes even without `.with_state()`.
     /// Use [`Self::rollback_from`] to check a second host's encoding.
     pub fn rollback(&self, at: usize, predicted: &[Frame]) -> Result<(), CoreError> {
@@ -177,17 +179,20 @@ impl<'a, E: Emulator> Checks<'a, E> {
         if predicted == corrected {
             return Err("rollback: need at least one different predicted input".into());
         }
-        self.run(
-            "rollback",
-            Some((
-                at,
-                Change::Rollback {
-                    predicted,
-                    checkpoint,
+        for (name, present) in [("rollback", true), ("rollback masked", false)] {
+            let change = Change::Rollback {
+                predicted,
+                checkpoint,
+                execution: Execution {
+                    phase: ExecutionPhase::Replay,
+                    video: present,
+                    audio: present,
+                    ..Execution::default()
                 },
-            )),
-            Machine::step,
-        )
+            };
+            self.run(name, Some((at, change)), Machine::step)?;
+        }
+        Ok(())
     }
 
     /// Restore the machine at `at` in place after advancing to `newer`. Require
@@ -276,11 +281,22 @@ impl<'a, E: Emulator> Checks<'a, E> {
         let mut right =
             Machine::load(self).map_err(|e| format!("{name} frame 0 candidate: {e}"))?;
         let replay = match change {
-            Some((at, Change::Rollback { predicted, .. })) => Some(at..at + predicted.len()),
+            Some((
+                at,
+                Change::Rollback {
+                    predicted,
+                    execution,
+                    ..
+                },
+            )) => Some((at + 1..=at + predicted.len(), execution)),
             _ => None,
         };
         for frame in 0..=self.frames.len() {
             let context = |e: CoreError| format!("{name} frame {frame}: {e}");
+            let execution = replay
+                .as_ref()
+                .filter(|(window, _)| window.contains(&frame))
+                .map_or_else(Execution::default, |(_, execution)| *execution);
             if frame > 0 {
                 let mut input = self.frames[frame - 1];
                 left.capture.begin();
@@ -288,23 +304,16 @@ impl<'a, E: Emulator> Checks<'a, E> {
                 left.session
                     .step(&mut left.capture.host(&mut input))
                     .map_err(|e| format!("{name} frame {frame} reference: {e}"))?;
-                if replay
-                    .as_ref()
-                    .is_some_and(|window| window.contains(&(frame - 1)))
-                {
-                    right.session.step_in(
-                        &mut right.capture.host(&mut input),
-                        Execution {
-                            phase: ExecutionPhase::Replay,
-                            ..Execution::default()
-                        },
-                    )
+                if execution.phase == ExecutionPhase::Replay {
+                    right
+                        .session
+                        .step_in(&mut right.capture.host(&mut input), execution)
                 } else {
                     step(&mut right, &mut input, frame - 1)
                 }
                 .map_err(|e| format!("{name} frame {frame} candidate: {e}"))?;
             }
-            self.compare(&mut left, &mut right, replay.is_some())
+            self.compare(&mut left, &mut right, replay.is_some(), execution)
                 .map_err(context)?;
             if left.session.is_shutdown() && frame < self.frames.len() {
                 return Err(format!("{name} frame {frame}: shutdown before route end").into());
@@ -352,6 +361,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
             Change::Rollback {
                 predicted,
                 checkpoint,
+                ..
             } => {
                 let local = left.state_for(StateContext::Rollback, 0)?;
                 if let Some(peer) = checkpoint {
@@ -406,7 +416,12 @@ impl<'a, E: Emulator> Checks<'a, E> {
         // No output from the preceding step belongs to this new boundary.
         left.capture.begin();
         right.capture.begin();
-        self.compare(left, right, matches!(action, Change::Rollback { .. }))
+        self.compare(
+            left,
+            right,
+            matches!(action, Change::Rollback { .. }),
+            Execution::default(),
+        )
     }
 
     fn compare(
@@ -414,6 +429,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
         left: &mut Machine<E>,
         right: &mut Machine<E>,
         rollback: bool,
+        execution: Execution,
     ) -> Result<(), CoreError> {
         if left.session.is_shutdown() != right.session.is_shutdown() {
             return Err("shutdown differs".into());
@@ -425,8 +441,17 @@ impl<'a, E: Emulator> Checks<'a, E> {
             a.av.ok_or("reference AV unavailable")?,
             b.av.ok_or("candidate AV unavailable")?,
         )?;
-        equal(Channel::Video, a.video, b.video)?;
-        equal(Channel::Audio, a.audio, b.audio)?;
+        // The reference stays visible. Only the candidate's replay sinks are masked.
+        equal(
+            Channel::Video,
+            if execution.video { a.video } else { &[] },
+            b.video,
+        )?;
+        equal(
+            Channel::Audio,
+            if execution.audio { a.audio } else { &[] },
+            b.audio,
+        )?;
         for (reference, candidate) in left.views.iter().zip(&right.views) {
             let channel = reference.channel;
             let a = reference.read(&left.session)?;
@@ -458,6 +483,7 @@ enum Change<'a> {
     Rollback {
         predicted: &'a [Frame],
         checkpoint: Option<&'a [u8]>,
+        execution: Execution,
     },
     Reset(Reset),
     Restore,

@@ -95,7 +95,7 @@ impl<const REQUIRED: bool, const PORTABLE: bool, const SERIALIZED: bool> Emulato
     }
 
     fn av_info(&self) -> AvInfo {
-        if self.fault == b"dynamic AV" && self.pending {
+        if matches!(self.fault.as_slice(), b"dynamic AV" | b"masked AV") && self.pending {
             AvInfo {
                 frames_per_second: 50.,
                 ..MODE
@@ -118,7 +118,23 @@ impl<const REQUIRED: bool, const PORTABLE: bool, const SERIALIZED: bool> Emulato
             assert!(frame.configure(self.av_info()));
         }
         self.ticks += 1;
-        let replay = frame.execution().phase == ExecutionPhase::Replay;
+        let execution = frame.execution();
+        let replay = execution.phase == ExecutionPhase::Replay;
+        if replay && !execution.video && !execution.audio {
+            match self.fault.as_slice() {
+                b"masked state" if frame.joypad(0).0 == 0x0202 => self.ticks += 1,
+                b"masked save" => frame.save_ram()[0].set(99),
+                b"masked stop" => return Ok(Step::Shutdown),
+                b"masked AV" => {
+                    self.pending = true;
+                    assert!(frame.configure(self.av_info()));
+                }
+                b"masked view" | b"repeat" | b"repeat audio" | b"repeat video" => {
+                    self.pending = true
+                }
+                _ => (),
+            }
+        }
         if self.fault == b"input" {
             self.ticks += frame.joypad(0).0.to_le_bytes()[0];
         }
@@ -147,7 +163,19 @@ impl<const REQUIRED: bool, const PORTABLE: bool, const SERIALIZED: bool> Emulato
             }
         }
         frame.write_audio_pairs(&[[self.ticks.into(), audio]])?;
-        if self.fault == b"wrong format" {
+        if self.ticks == 3 && self.fault.starts_with(b"repeat") {
+            // The reference and visible replay can repeat frame 2. A hidden
+            // replay must redraw it instead of reusing a prefix or prediction.
+            assert_eq!(execution, Default::default());
+            assert_eq!(frame.repeat_frame(), !self.pending);
+            if self.pending {
+                let pixel = if self.fault == b"repeat video" { 99 } else { 2 };
+                frame.present_rgb565(&[pixel], 1, 1, 1)?;
+                if self.fault == b"repeat audio" {
+                    frame.write_audio_pairs(&[[1, 1]])?;
+                }
+            }
+        } else if self.fault == b"wrong format" {
             frame.present_xrgb8888(&[0], 1, 1, 1)?;
         } else {
             frame.present_rgb565(&[self.ticks.into()], 1, 1, 1)?;
@@ -158,7 +186,9 @@ impl<const REQUIRED: bool, const PORTABLE: bool, const SERIALIZED: bool> Emulato
         if replay {
             match self.fault.as_slice() {
                 b"replay state" => self.ticks += 1,
-                b"replay audio" => frame.write_audio_pairs(&[[1, 1]])?,
+                b"replay audio" if frame.joypad(0).0 == 0x0202 => {
+                    frame.write_audio_pairs(&[[1, 1]])?
+                }
                 b"replay save" => frame.save_ram()[0].set(0),
                 b"replay rtc" => frame.rtc()[0].set(0),
                 b"replay too far" if self.ticks == 3 => return Err("past replay window".into()),
@@ -176,7 +206,7 @@ impl<const REQUIRED: bool, const PORTABLE: bool, const SERIALIZED: bool> Emulato
     }
 
     fn system_ram(&self) -> &[u8] {
-        if self.fault == b"partial view" && self.pending {
+        if matches!(self.fault.as_slice(), b"partial view" | b"masked view") && self.pending {
             return &[99];
         }
         if self.fault == b"growing" && self.ticks > 0 {
@@ -575,6 +605,42 @@ fn rollback_replays_only_the_prediction_window_then_resumes_retained_steps() -> 
         checks(b"late rtc").rollback(1, &prediction[..1]),
         "rollback frame 3: Rtc: offset",
     );
+    Ok(())
+}
+
+#[test]
+fn rollback_checks_the_full_corrected_window_with_both_outputs_masked() {
+    let prediction = [Frame::default(); 2];
+    // Only the second corrected input triggers these faults.
+    fails(
+        checks(b"replay audio").rollback(0, &prediction),
+        "rollback frame 2: Audio:",
+    );
+    fails(
+        checks(b"masked state").rollback(0, &prediction),
+        "rollback masked frame 2: serialized state differs",
+    );
+    for (fault, message) in [
+        ("masked save", "Save: offset"),
+        ("masked view", "System: offset"),
+        ("masked stop", "shutdown differs"),
+        ("masked AV", "Av:"),
+    ] {
+        fails(
+            checks(fault.as_bytes())
+                .memory(&[Channel::System])
+                .rollback(0, &prediction),
+            &format!("rollback masked frame 1: {message}"),
+        );
+    }
+}
+
+#[test]
+fn rollback_from_checks_retained_output_after_masked_replay() -> Result<(), CoreError> {
+    let replay = |fault: &[u8]| checks(fault).rollback_from(1, &[Frame::default()], &[42, 1, 2, 3]);
+    replay(b"repeat")?;
+    fails(replay(b"repeat audio"), "rollback masked frame 3: Audio:");
+    fails(replay(b"repeat video"), "rollback masked frame 3: Video:");
     Ok(())
 }
 

@@ -137,6 +137,7 @@ description = "Check SDK, Lab, Pulse and emulator tooling without private inputs
 run = [
     { task = "docs:check" },
     "python3 -B tools/test_native_bench.py",
+    "python3 -B -m unittest tools.rollback.test_check",
     "python3 -B -m unittest discover -s tools/native -t .",
     { task = "dsp:check" },
     "python3 -B -m unittest discover -s tools/cpu_gate -t .",

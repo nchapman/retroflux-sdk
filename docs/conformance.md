@@ -165,7 +165,7 @@ borrowed script, emulator and any observer buffers are caller-controlled.
 ## Replay corrected inputs
 
 For a core that declares `Emulator::STATE_SUPPORT = StateSupport::Deterministic`,
-choose a configuration where `Emulator::rollback_available()` stays true.
+choose a configuration where `checkpoints_available()` and `rollback_available()` stay true.
 Use the route as the **correct** inputs. Pass only the predictions to replace.
 For example, change player one's first button for one of three predicted frames:
 
@@ -175,22 +175,33 @@ predicted[0].0[0] ^= 1;
 Checks::<MyCore>::new(Content::Bytes(rom), &route).rollback(10, &predicted)?;
 ```
 
-After ten ordinary steps the reference supplies a `StateContext::Rollback`
-checkpoint. The candidate runs the three predictions as retained frames, then
-loads that other instance's checkpoint, **including battery, RTC and subsystem storage**. No
-separate persistence copy repairs an incomplete snapshot. The candidate runs
-frames 11–13 again with `ExecutionPhase::Replay` and the correct inputs. Both
-sessions run the rest of the route normally. The reference never rewinds.
+Both `rollback` and `rollback_from` run the route twice with a fresh pair of
+sessions each time. After ten ordinary steps the reference supplies a
+`StateContext::Rollback` checkpoint. The candidate runs the three predictions
+as retained frames, then restores the checkpoint, **including battery, RTC and
+subsystem storage**. No separate persistence copy repairs an incomplete
+snapshot. Predicted outputs are discarded. The reference always runs the
+correct route with output enabled and never rewinds.
 
-The check compares rollback bytes even without `.with_state()` at load, after
-restore and at every matching frame, alongside the usual output, memory and
-persistence checks. It starts the two output buffers with different bytes
-to expose unwritten fields or padding. Predicted outputs are discarded.
+The candidate runs frames 11–13 again with `ExecutionPhase::Replay` and the
+correct inputs. The first pass compares video and audio throughout. The second
+(`rollback masked`) disables both outputs on the candidate for **all three
+corrections**, as [RetroArch at 826f279 does during netplay replay](https://github.com/libretro/RetroArch/blob/826f279e7aed41dce7687637e26ad0faf7920251/runloop.c#L4732-L4735).
+The masked steps must deliver no presentations or samples. Both sessions
+resume ordinary retained steps at frame 14, comparing video and audio again.
+A hidden frame invalidates repeat history: redraw if `repeat_frame()` fails.
+
+Both passes compare shutdown, AV mode, selected memory, persistence and
+rollback bytes even without `.with_state()` at load, after restore and at
+every matching frame. The check starts the two serialization buffers with
+different bytes to expose unwritten fields or padding.
 Predictions must fit the route, differ from it at least once and not shut
 down the machine. Prediction must end in the checkpoint’s AV mode: restore
 cannot switch modes, so a mismatch fails before calling the decoder.
-Choose an input that affects the guest and leave enough later frames to
-expose delayed effects. A passing test on one build doesn't verify
+Use **nonneutral corrected inputs** that affect the guest. Leave a **retained
+tail** long enough to expose delayed effects on pictures and sound. A window
+ending at the last input is valid but can't test resumed output.
+A passing test on one build doesn't verify
 cross-platform encoding, network transport or suppression of one-shot host
 effects. Use [Lab's `--require-rollback`](export-conformance.md#corrected-input-replay)
 to check corrected replay through a compiled export as well.
@@ -211,6 +222,22 @@ prediction and reports a length mismatch or the first differing offset. On a
 match it restores the supplied bytes and checks corrected replay as above.
 Run in both directions at meaningful boundaries. Include non-symmetric values
 such as `0x1234` to expose byte swaps. Keep private checkpoints out of Git.
+
+For the GB and NES pilots, [the exchange probe](../tools/rollback/check.py)
+generates both public counters and tests native Rust against
+`wasm32-unknown-unknown`. Run only with **trusted** checkouts; it builds
+and executes both projects. Install the target, Node and Python 3.11+ first.
+Both ports must pin the same published SDK and their Cargo dependencies
+must be cached for offline builds.
+
+```sh
+mise exec -- python3 -B tools/rollback/check.py --gb ../retroflux-gb --nes ../retroflux-nes
+```
+
+The probe exchanges step-60 checkpoints in both directions, corrects three
+predictions and compares state, system RAM, battery, RTC (GB), pixels and
+audio through step 72. It tests the ports' **pinned SDK**, not an unpinned
+workspace build. Compare compiled exports separately with Lab.
 [SDK CI](../.github/workflows/ci.yml) runs the codec, conformance and export
 fixtures on emulated big-endian s390x as well as the usual little-endian hosts.
 That checks the SDK fixtures, not your port's format.

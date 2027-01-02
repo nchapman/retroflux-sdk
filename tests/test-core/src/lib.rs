@@ -343,7 +343,10 @@ extern "C" fn retro_load_game(game: *const GameInfo) -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
     with_core(|core| {
-        let info = AvInfo {
+        if core.scenario == "state-context-checkpoints-av-query" {
+            core.request(GET_SAVESTATE_CONTEXT, &mut 0u32);
+        }
+        let mut info = AvInfo {
             geometry: Geometry {
                 width: 2,
                 height: 2,
@@ -364,6 +367,14 @@ extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
                 },
             },
         };
+        if (core.scenario == "state-context-checkpoints-warm-mode" && core.frame > 0)
+            || (core.scenario == "state-context-checkpoints-capture-mode"
+                && core.observation.captured_temporary)
+            || (core.scenario == "state-context-checkpoints-restore-mode"
+                && core.observation.restored_temporary)
+        {
+            info.timing = new_av().timing;
+        }
         if core.observing() {
             trace(&format!("av {}", info.fields()));
         } else {

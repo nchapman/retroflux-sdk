@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use retroflux_libretro_sys as sys;
 
-use retroflux_core::{AudioBuffer, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session, Step};
+use retroflux_core::{
+    AudioBuffer, AvInfo, Host, MAX_STATE_BYTES, PixelFormat, Rtc, SaveRam, SaveState, Session, Step,
+};
 use retroflux_libretro_sys::{
     RETRO_DEVICE_JOYPAD, RETRO_DEVICE_NONE, RETRO_MEMORY_RTC, RETRO_MEMORY_SAVE_RAM,
     RETRO_MEMORY_SYSTEM_RAM, RETRO_MEMORY_VIDEO_RAM,
@@ -35,6 +37,7 @@ pub enum CheckpointKind {
 /// Only rollback states permit byte comparisons. Local-only payloads can contain pointers.
 pub struct Checkpoint {
     owner: Owner,
+    mode: CheckpointMode,
     bytes: Vec<u8>,
 }
 
@@ -44,6 +47,13 @@ impl Checkpoint {
     pub fn rollback_bytes(&self) -> Option<&[u8]> {
         matches!(self.owner, Owner::Rollback(_)).then_some(&self.bytes)
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct CheckpointMode {
+    av: AvInfo,
+    format: PixelFormat,
+    rotation: u32,
 }
 
 enum Owner {
@@ -439,7 +449,7 @@ impl LibretroSession {
         }
     }
 
-    fn configure(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
+    fn query_av(&mut self, host: &mut Host<'_>) -> Result<retro_system_av_info, CoreError> {
         // The header explicitly permits leaving fields such as aspect ratio unset.
         let mut av = retro_system_av_info {
             geometry: retro_game_geometry {
@@ -458,6 +468,11 @@ impl LibretroSession {
             // SAFETY: Content loaded successfully and av is initialized and writable.
             unsafe { (self.core.exports.retro_get_system_av_info)(&mut av) }
         })?;
+        Ok(av)
+    }
+
+    fn configure(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
+        let av = self.query_av(host)?;
         self.check_shutdown()?;
         if !self.env.configure(host.av, av) {
             return Err(CoreError::InvalidAv);
@@ -915,6 +930,14 @@ impl LibretroSession {
         Ok(supported)
     }
 
+    fn checkpoint_mode(&self) -> CheckpointMode {
+        CheckpointMode {
+            av: Environment::av_info(self.env.av.expect("loaded AV")),
+            format: self.env.format,
+            rotation: self.env.rotation,
+        }
+    }
+
     /// Request a complete, temporary snapshot from a context-aware export.
     /// Like ordinary states, this requires support for persistent serialization;
     /// additionally rejects INCOMPLETE and cores that ignore the context query.
@@ -929,8 +952,9 @@ impl LibretroSession {
             CheckpointKind::SameBinary => Owner::Binary(self.core.path.clone()),
             CheckpointKind::Rollback => Owner::Rollback(self.core.path.clone()),
         };
-        let bytes = self.checkpoint_call(kind, |session| session.capture_state(host))?;
-        Ok(Checkpoint { owner, bytes })
+        let mode = self.checkpoint_mode();
+        let bytes = self.checkpoint_call(kind, mode, |session| session.capture_state(host))?;
+        Ok(Checkpoint { owner, mode, bytes })
     }
 
     /// Restore the machine **and** its checkpointed persistence. A failed
@@ -950,7 +974,7 @@ impl LibretroSession {
                 ));
             }
         };
-        self.checkpoint_call(kind, |session| {
+        self.checkpoint_call(kind, checkpoint.mode, |session| {
             session.restore_state(host, &checkpoint.bytes)
         })
     }
@@ -958,42 +982,72 @@ impl LibretroSession {
     fn checkpoint_call<T>(
         &mut self,
         kind: CheckpointKind,
+        mode: CheckpointMode,
         call: impl FnOnce(&mut Self) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
         self.env.quirks.check_checkpoint(kind)?;
+        if self.checkpoint_mode() != mode {
+            return Err(CoreError::SaveState(
+                "incompatible checkpoint AV mode before transfer",
+            ));
+        }
         self.env.state_context = kind as sys::retro_savestate_context;
         let result = call(self);
         self.env.state_context = sys::RETRO_SAVESTATE_CONTEXT_NORMAL;
         let value = result?;
         self.env.quirks.check_checkpoint(kind)?;
-        if !self.env.context_queried {
+        if self.checkpoint_mode() != mode {
+            return Err(CoreError::SaveState(
+                "incompatible checkpoint AV mode after transfer",
+            ));
+        }
+        Ok(value)
+    }
+
+    // Only the codec itself counts. In particular, retro_get_system_av_info
+    // after a restore must neither see nor satisfy the checkpoint context.
+    fn finish_transfer(&mut self) -> Result<(), CoreError> {
+        let context = std::mem::replace(
+            &mut self.env.state_context,
+            sys::RETRO_SAVESTATE_CONTEXT_NORMAL,
+        );
+        if context != sys::RETRO_SAVESTATE_CONTEXT_NORMAL && !self.env.context_queried {
             return Err(CoreError::SaveState(
                 "core did not query the savestate context",
             ));
         }
-        Ok(value)
+        Ok(())
     }
 
     /// Run one disposable frame. Still forwards output: use scratch sinks and
     /// restore a checkpoint before resuming or persisting. The phase is a hint,
     /// not isolation from external side effects of a third-party core.
     pub fn step_speculative(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
-        self.step_with_phase(host, sys::RETRO_EXECUTION_PHASE_SPECULATIVE)
+        self.step_with_phase(host, sys::RETRO_EXECUTION_PHASE_SPECULATIVE, false)
     }
 
     /// Re-execute one previously retained frame after a rollback restore,
     /// with corrected inputs. This replaces that frame; it is not speculative.
     pub fn step_replay(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
-        self.step_with_phase(host, sys::RETRO_EXECUTION_PHASE_REPLAY)
+        self.step_with_phase(host, sys::RETRO_EXECUTION_PHASE_REPLAY, false)
+    }
+
+    /// Replay one correction requesting neither audio nor video. The mask is
+    /// advisory: use disposable sinks for cores that submit output anyway.
+    pub fn step_replay_muted(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
+        self.step_with_phase(host, sys::RETRO_EXECUTION_PHASE_REPLAY, true)
     }
 
     fn step_with_phase(
         &mut self,
         host: &mut Host<'_>,
         phase: sys::retro_execution_phase,
+        muted: bool,
     ) -> Result<Step, CoreError> {
         self.env.phase = phase;
+        self.env.replay_muted = muted;
         let result = self.step(host);
+        self.env.replay_muted = false;
         self.env.phase = sys::RETRO_EXECUTION_PHASE_RETAINED;
         result
     }
@@ -1337,8 +1391,23 @@ impl LibretroSession {
         if !saved {
             return Err(self.env.quirks.unavailable("retro_serialize failed"));
         }
+        let checkpoint = self.env.state_context != sys::RETRO_SAVESTATE_CONTEXT_NORMAL;
+        self.finish_transfer()?;
         if state == State::Active {
             self.check_shutdown()?;
+        }
+        if checkpoint {
+            // A serializer can change what it reports without notifying the
+            // host. Check against the negotiated mode, without renegotiating it.
+            let reported = self.query_av(host)?;
+            if state == State::Active {
+                self.check_shutdown()?;
+            }
+            if Environment::av_info(reported) != self.checkpoint_mode().av {
+                return Err(CoreError::SaveState(
+                    "incompatible checkpoint AV mode after capture",
+                ));
+            }
         }
         self.env.quirks.check_persistent()?;
         Ok(bytes)
@@ -1363,6 +1432,7 @@ impl LibretroSession {
         }
         self.check_shutdown()?;
         self.env.quirks.check_persistent()?;
+        self.finish_transfer()?;
         self.configure(host)
     }
 }

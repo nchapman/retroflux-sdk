@@ -13,6 +13,9 @@ pub(super) struct Observation {
     pub(super) previous_frame: bool,
     restored: bool,
     latched_a: bool,
+    pub(super) restored_temporary: bool,
+    pub(super) captured_temporary: bool,
+    masked_replay: bool,
     timing: i16,
     tray_open: bool,
     first_disc: u32,
@@ -61,6 +64,14 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "state-context-checkpoints-frozen"
             | "state-context-checkpoints-audio"
             | "state-context-checkpoints-bytes"
+            | "state-context-checkpoints-av-query"
+            | "state-context-checkpoints-warm-mode"
+            | "state-context-checkpoints-spec-mode"
+            | "state-context-checkpoints-restore-mode"
+            | "state-context-checkpoints-capture-mode"
+            | "state-context-checkpoints-muted"
+            | "state-context-checkpoints-muted-tail"
+            | "state-context-checkpoints-neutral"
             | "state-context-fast"
             | "state-context-resize"
             | "state-context-static"
@@ -242,9 +253,19 @@ impl Core {
         trace(&format!("run frame={}", self.frame));
         let checkpoints = self.scenario.starts_with("state-context-checkpoints");
         let mut phase = u32::MAX;
+        let mut mask = u32::MAX;
         if checkpoints {
             self.request(GET_EXECUTION_PHASE, &mut phase);
-            trace(&format!("phase={phase}"));
+            self.request(GET_AUDIO_VIDEO_ENABLE, &mut mask);
+            trace(&format!("phase={phase} mask={mask}"));
+            if (self.scenario.ends_with("-warm-mode") && self.frame == 0)
+                || (self.scenario.ends_with("-spec-mode") && phase == 2)
+            {
+                let mut av = new_av();
+                av.geometry.width = 2;
+                av.geometry.height = 2;
+                assert!(self.request(SET_SYSTEM_AV_INFO, &mut av));
+            }
         }
         POLL.get().unwrap()();
         trace("poll");
@@ -269,8 +290,18 @@ impl Core {
             if phase == 1 && self.scenario.ends_with("-audio") {
                 samples[2] += 1;
             }
-            if phase == 1 && self.scenario.ends_with("-bytes") {
-                self.observation.latched_a = true;
+            if phase == 1 {
+                if self.scenario.ends_with("-neutral") {
+                    self.observation.latched_a = false;
+                }
+                if self.scenario.ends_with("-bytes")
+                    || (mask == 0 && self.scenario.ends_with("-muted"))
+                {
+                    self.observation.latched_a = !self.observation.latched_a;
+                }
+                self.observation.masked_replay = mask == 0;
+            } else if self.observation.masked_replay && self.scenario.ends_with("-muted-tail") {
+                samples[2] += 1;
             }
         }
         // One write before the default midpoint. Reading the old value also
@@ -311,6 +342,10 @@ impl Core {
         }
         if self.scenario == "state-audio-drift" && self.observation.restored {
             samples[2] += 1;
+        }
+        if mask == 0 {
+            self.frame += 1;
+            return;
         }
         let consumed = BATCH.get().unwrap()(samples.as_ptr(), 2);
         trace(&format!("audio submitted=2 consumed={consumed}"));
@@ -451,6 +486,7 @@ extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
             if core.scenario.starts_with("state-context-checkpoints") {
                 let mut context = 0u32;
                 core.request(GET_SAVESTATE_CONTEXT, &mut context);
+                core.observation.captured_temporary = context != 0;
                 trace(&format!("checkpoint capture={context}"));
                 if context == 3 && core.scenario.ends_with("-unavailable") {
                     return false;
@@ -513,7 +549,10 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
                 }
                 if checkpoints {
                     let mut context = 0u32;
-                    core.request(GET_SAVESTATE_CONTEXT, &mut context);
+                    if !core.scenario.ends_with("-av-query") {
+                        core.request(GET_SAVESTATE_CONTEXT, &mut context);
+                    }
+                    core.observation.restored_temporary = context != 0;
                     trace(&format!("checkpoint restore={context}"));
                     // On this route both counters advance exactly once per frame.
                     if context != 0 {

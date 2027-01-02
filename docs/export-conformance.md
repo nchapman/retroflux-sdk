@@ -95,7 +95,9 @@ checks it restores `SameInstance`, runs one disposable frame with the
 speculative execution phase, restores again and resumes retained playback.
 It also opens a fresh load of the same mapped library and resumes from
 `SameBinary`. Each temporary restore must recover the checkpoint's storage
-**without host repair**. Both retained continuations must match step N's
+**without host repair**. A different AV mode at restore (including on the
+fresh load) fails before decoding; a change during transfer also fails.
+The codec itself must query the context. Both continuations must match step N's
 video, audio, AV mode and storage. The normal reset and clean reload checks
 still run. On success `checkpoints.same_instance` and `checkpoints.same_binary`
 are `passed`; without either checkpoint flag the object is absent.
@@ -113,23 +115,27 @@ player one's A button (e.g. the NES counter or GB's clocked counter with
 emulated time). This probe intentionally changes input **outside** the
 reported N frames.
 
-Lab runs two independent loads through N neutral steps. Their rollback
-snapshots must match byte for byte. One load continues uninterrupted.
-On the other, Lab holds A for three **retained** frames. At least one
-prediction must change a checkpoint relative to the clean route. Required
-save RAM and RTC must differ from the checkpoint by the end of prediction.
+Lab tests both directions: predict A held and correct to neutral, then
+predict neutral and correct to A held. Each route starts after N neutral
+steps. The reference continues uninterrupted. Two independent candidates
+must match its checkpoint byte for byte. Each runs three incorrect inputs as
+**retained** frames. At least one prediction must change the checkpoint
+relative to the reference. Required save RAM and RTC must differ from the
+starting checkpoint by the end of prediction.
 
-Lab restores the first load's checkpoint into the second without copying
-storage separately. The restored state, storage and AV mode must match.
-It then replays the three inputs as neutral in `Replay` and takes one more
-ordinary step. At each boundary it compares video, audio, AV mode, storage
-and rollback bytes against the clean run using digests for byte streams.
+Each candidate restores the reference checkpoint without copying storage
+separately. The restored state, storage and AV mode must match. Both run
+the three corrections in `Replay`, one with outputs enabled and one with
+both outputs disabled. Lab compares AV mode, storage and rollback bytes at
+every boundary and video and audio on visible steps. Both candidates must
+then match one more ordinary neutral step **with output enabled**. Lab uses
+digests for byte streams after the transfer boundary.
 On success the report adds `rollback.status = "passed"` and
 `rollback.corrected_frames = 3`. A refusal or an unobservable correction
 fails the command. A fixed `retro_serialize_size` alone doesn't establish
 rollback availability.
 
-Both loads use the same mapped library. Test [native checkpoint exchange](conformance.md#replay-corrected-inputs)
+All loads use the same mapped library. Test [native checkpoint exchange](conformance.md#replay-corrected-inputs)
 across actual targets too. This command doesn't start RetroArch, transmit
 data or qualify a netplay transport.
 

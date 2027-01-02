@@ -58,7 +58,7 @@ pub(super) fn command() -> Command {
             Arg::new("require-rollback")
                 .long("require-rollback")
                 .action(ArgAction::SetTrue)
-                .help("Require checkpoints and corrected replay (predict three frames of player 1 A after step N)"),
+                .help("Require checkpoints and visible and muted rollback (correct three frames of player 1 A after step N)"),
         )
         .arg(
             Arg::new("require-state")
