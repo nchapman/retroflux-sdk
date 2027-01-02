@@ -1,12 +1,19 @@
 //! Exercise a trusted software export through the public loader, not the native SDK.
+mod cheats;
+mod live_ram;
+mod recorded;
+mod rollback;
+
 use std::path::{Path, PathBuf};
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use retroflux_core::{
-    AudioSink, AvInfo, AvSink, Control, Host, InputSource, PixelFormat, Rtc, SaveRam, SaveState,
-    Session, Step, StereoSample, VideoFrame, VideoSink,
+    AudioSink, AvInfo, AvSink, Button, Control, Host, InputSource, PixelFormat, Rtc, SaveRam,
+    SaveState, Session, Step, StereoSample, VideoFrame, VideoSink,
 };
-use retroflux_libretro::{Directories, LibretroCore, LibretroSession, MemoryRegion};
+use retroflux_libretro::{
+    Checkpoint, CheckpointKind, Directories, LibretroCore, LibretroSession, MemoryRegion,
+};
 use serde_json::{Value, json};
 
 use super::AppResult;
@@ -38,6 +45,71 @@ pub(super) fn command() -> Command {
                 .help("Neutral-input steps (1–10000), excluding replay, reset and reload probes"),
         )
         .arg(
+            crate::recording::replay_arg()
+                .requires("near")
+                .conflicts_with_all(["frames", "require-state", "require-save", "require-rtc", "require-checkpoints", "require-rollback", "require-live-ram"])
+                .help("Instead check a 60-frame replay window near a recorded milestone"),
+        )
+        .arg(
+            Arg::new("near")
+                .long("near")
+                .value_name("FRAME")
+                .requires("replay-input")
+                .value_parser(value_parser!(u32).range(1..=100_000))
+                .help("Target one-based frame; select the nearest eligible input change within 120 steps"),
+        )
+        .arg(
+            Arg::new("cheat-code")
+                .long("cheat-code")
+                .value_name("CODE")
+                .requires("replay-input")
+                .value_parser(clap::builder::NonEmptyStringValueParser::new())
+                .help("Instead verify cheat replay in the recorded window; no observed change is inconclusive"),
+        )
+        .arg(
+            Arg::new("cheat-mailbox")
+                .long("cheat-mailbox")
+                .value_name("OFFSET")
+                .value_parser(value_parser!(usize))
+                .requires("cheat-entry")
+                .conflicts_with_all(["replay-input", "require-state", "require-save", "require-rtc", "require-checkpoints", "require-rollback", "require-live-ram"])
+                .help("Instead sample a diagnostic's system RAM byte after each cheat list (--frames per phase)"),
+        )
+        .arg(
+            Arg::new("cheat-entry")
+                .long("cheat-entry")
+                .value_name("CODE")
+                .action(ArgAction::Append)
+                .requires("cheat-mailbox")
+                .value_parser(clap::builder::NonEmptyStringValueParser::new())
+                .help("Enabled emulator entry in list order (repeatable; groups stay intact)"),
+        )
+        .arg(
+            Arg::new("set-option")
+                .long("set-option")
+                .value_name("KEY=VALUE")
+                .action(ArgAction::Append)
+                .help("Set a core option on every load (repeatable)"),
+        )
+        .arg(
+            Arg::new("require-checkpoints")
+                .long("require-checkpoints")
+                .action(ArgAction::SetTrue)
+                .help("Check both temporary contexts; required save/RTC must differ from boot and change at step N"),
+        )
+        .arg(
+            Arg::new("require-rollback")
+                .long("require-rollback")
+                .action(ArgAction::SetTrue)
+                .help("Require checkpoints and visible and muted rollback (correct three frames of player 1 A after step N)"),
+        )
+        .arg(
+            Arg::new("require-live-ram")
+                .long("require-live-ram")
+                .action(ArgAction::SetTrue)
+                .help("Authorize system and video RAM writes on a trusted writable core; require full mappings and restore"),
+        )
+        .arg(
             Arg::new("require-state")
                 .long("require-state")
                 .action(ArgAction::SetTrue)
@@ -58,10 +130,54 @@ pub(super) fn command() -> Command {
 }
 
 pub(super) fn run(args: &ArgMatches) -> AppResult<()> {
-    let report = with_session(args, |session, probe| check(args, session, probe))?;
+    if let Some(path) = args.get_one::<PathBuf>("replay-input") {
+        println!("{}", recorded::check(args, path)?);
+        return Ok(());
+    }
+    if let Some(&offset) = args.get_one::<usize>("cheat-mailbox") {
+        let entries: Vec<_> = args
+            .get_many::<String>("cheat-entry")
+            .expect("required by clap")
+            .map(String::as_str)
+            .collect();
+        let frames = *args.get_one::<u32>("frames").expect("defaulted by clap");
+        let report = with_session(args, |session, probe| {
+            cheats::mailbox(session, probe, offset, &entries, frames)
+        })?;
+        println!("{report}");
+        return Ok(());
+    }
+    let (mut report, transfer) = with_session(args, |session, probe| check(args, session, probe))?;
+    if let Some((checkpoint, replay)) = transfer {
+        with_session(args, |session, probe| {
+            let fresh = Storage::read(session, probe)?;
+            if args.get_flag("require-save") && fresh.save == replay.context.save {
+                return Err(
+                    "required save RAM matches fresh load; choose another --frames boundary".into(),
+                );
+            }
+            if args.get_flag("require-rtc") && fresh.rtc == replay.context.rtc {
+                return Err(
+                    "required RTC storage matches fresh load; choose another --frames boundary"
+                        .into(),
+                );
+            }
+            replay.resume(session, probe, &checkpoint, "same-binary restore")
+        })?;
+        report["checkpoints"] = json!({"same_instance":"passed", "same_binary":"passed"});
+    }
     with_session(args, |session, probe| {
         probe.step(session, "reload")?.require_output("reload")
     })?;
+    if args.get_flag("require-rollback") {
+        report["rollback"] = rollback::check(args)?;
+    }
+    if args.get_flag("require-live-ram") {
+        let frames = *args.get_one::<u32>("frames").expect("defaulted by clap");
+        report["live_ram"] = with_session(args, |session, probe| {
+            live_ram::check(session, probe, frames)
+        })?;
+    }
     println!("{report}");
     Ok(())
 }
@@ -78,8 +194,18 @@ fn with_session<T>(
         save: root.path().join("save"),
     };
     let mut probe = Probe::default();
-    let mut session = open(path)?.start(&mut probe.host(), content, dirs)?;
-    let result = check(&mut session, &mut probe);
+    let options = retroflux_libretro::parse_option_overrides(
+        args.get_many::<String>("set-option")
+            .into_iter()
+            .flatten()
+            .map(String::as_str),
+    )?;
+    let mut session =
+        open(path)?.start_with_options(&mut probe.host(), content, dirs, options.clone())?;
+    let result = session
+        .validate_options(&options)
+        .map_err(Into::into)
+        .and_then(|()| check(&mut session, &mut probe));
     let close = session.close(&mut probe.host());
     if let (Err(_), Err(error)) = (&result, &close) {
         eprintln!("error: teardown also failed: {error}");
@@ -98,7 +224,13 @@ fn open(path: &Path) -> AppResult<LibretroCore> {
     Ok(core)
 }
 
-fn check(args: &ArgMatches, session: &mut LibretroSession, probe: &mut Probe) -> AppResult<Value> {
+type Transfer = (Checkpoint, Replay);
+
+fn check(
+    args: &ArgMatches,
+    session: &mut LibretroSession,
+    probe: &mut Probe,
+) -> AppResult<(Value, Option<Transfer>)> {
     let frames = *args.get_one::<u32>("frames").expect("defaulted by clap");
     let mut run = Counts::default();
     for _ in 1..frames {
@@ -106,7 +238,8 @@ fn check(args: &ArgMatches, session: &mut LibretroSession, probe: &mut Probe) ->
     }
     let context = Storage::read(session, probe)?;
     let states = session.supports_states(&mut probe.host())?;
-    if args.get_flag("require-state") && !states {
+    let checkpoints = args.get_flag("require-checkpoints") || args.get_flag("require-rollback");
+    if (args.get_flag("require-state") || checkpoints) && !states {
         return Err("required persistent state support unavailable".into());
     }
     if args.get_flag("require-save") && context.save.is_empty() {
@@ -122,12 +255,29 @@ fn check(args: &ArgMatches, session: &mut LibretroSession, probe: &mut Probe) ->
     } else {
         None
     };
+    let temporary = if checkpoints {
+        let local = session.capture_checkpoint(&mut probe.host(), CheckpointKind::SameInstance)?;
+        context.verify(session, probe, "same-instance capture")?;
+        let binary = session.capture_checkpoint(&mut probe.host(), CheckpointKind::SameBinary)?;
+        context.verify(session, probe, "same-binary capture")?;
+        Some((local, binary))
+    } else {
+        None
+    };
     run.add(probe.step(session, "run")?);
     run.require_output("run")?;
     let info = probe.mode.0.ok_or("missing AV configuration")?;
     let format = probe.video.format.ok_or("missing video format")?;
     let expected = probe.output();
     let advanced = Storage::read(session, probe)?;
+    let replay = Replay {
+        context,
+        advanced,
+        expected,
+    };
+    let Replay {
+        context, advanced, ..
+    } = &replay;
     if let Some(bytes) = &state {
         session.restore_state(&mut probe.host(), bytes)?;
         // A restore must leave *current* host memory alone. Only after checking
@@ -136,19 +286,30 @@ fn check(args: &ArgMatches, session: &mut LibretroSession, probe: &mut Probe) ->
         context.restore(session, probe)?;
         session.restore_state(&mut probe.host(), bytes)?;
         context.verify(session, probe, "full-context restore")?;
-        probe.video.previous = None;
-        probe.step(session, "replay")?;
-        if probe.output() != expected {
-            return Err("state continuation changed video, audio or AV configuration".into());
+        replay.verify_step(session, probe, "state")?;
+    }
+    if let Some((local, _)) = &temporary {
+        if args.get_flag("require-save") && context.save == advanced.save {
+            return Err("checkpoint step did not change required save RAM".into());
         }
-        advanced.verify(session, probe, "replayed step")?;
+        if args.get_flag("require-rtc") && context.rtc == advanced.rtc {
+            return Err("checkpoint step did not change required RTC storage".into());
+        }
+        // Start prediction at the same boundary, not one step beyond it.
+        session.restore_checkpoint(&mut probe.host(), local)?;
+        context.verify(session, probe, "same-instance restore")?;
+        probe.video.previous = None;
+        if session.step_speculative(&mut probe.host())? != Step::Continue {
+            return Err("shutdown during speculative frame".into());
+        }
+        replay.resume(session, probe, local, "post-speculation restore")?;
     }
     session.reset(&mut probe.host())?;
     advanced.verify(session, probe, "reset")?;
     probe.video.previous = None;
     probe.step(session, "reset")?.require_output("reset")?;
     let unsupported = [!states, context.save.is_empty(), context.rtc.is_empty()];
-    Ok(json!({
+    let report = json!({
         "status": "passed", "core": session.core_name(), "version": session.core_version(),
         "content": args.contains_id("content"), "frames": frames,
         "video_frames": run.frames, "video_repeats": run.repeats,
@@ -163,7 +324,44 @@ fn check(args: &ArgMatches, session: &mut LibretroSession, probe: &mut Probe) ->
         },
         "unsupported_count": unsupported.into_iter().filter(|missing| *missing).count(),
         "reset": "passed", "reload": "passed",
-    }))
+    });
+    Ok((report, temporary.map(|(_, binary)| (binary, replay))))
+}
+
+struct Replay {
+    context: Storage,
+    advanced: Storage,
+    expected: (blake3::Hash, blake3::Hash, Option<AvInfo>),
+}
+
+impl Replay {
+    fn resume(
+        &self,
+        session: &mut LibretroSession,
+        probe: &mut Probe,
+        checkpoint: &Checkpoint,
+        stage: &str,
+    ) -> AppResult<()> {
+        session.restore_checkpoint(&mut probe.host(), checkpoint)?;
+        self.context.verify(session, probe, stage)?;
+        self.verify_step(session, probe, stage)
+    }
+
+    fn verify_step(
+        &self,
+        session: &mut LibretroSession,
+        probe: &mut Probe,
+        stage: &str,
+    ) -> AppResult<()> {
+        probe.video.previous = None;
+        probe.step(session, "replay")?;
+        if probe.output() != self.expected {
+            return Err(
+                format!("{stage} continuation changed video, audio or AV configuration").into(),
+            );
+        }
+        self.advanced.verify(session, probe, "replayed step")
+    }
 }
 
 fn capability(bytes: usize) -> Value {
@@ -210,7 +408,8 @@ impl Storage {
 struct Probe {
     video: Video,
     audio: Audio,
-    input: Neutral,
+    input: Pad,
+    recorded: Option<retroflux_recording::Frame>,
     mode: Mode,
 }
 
@@ -219,18 +418,33 @@ impl Probe {
         Host {
             video: &mut self.video,
             audio: &mut self.audio,
-            input: &mut self.input,
+            input: match &mut self.recorded {
+                Some(frame) => frame,
+                None => &mut self.input,
+            },
             av: &mut self.mode,
         }
     }
 
     fn step(&mut self, session: &mut LibretroSession, stage: &str) -> AppResult<Counts> {
+        self.step_with(session, stage, LibretroSession::step)
+    }
+
+    fn step_with(
+        &mut self,
+        session: &mut LibretroSession,
+        stage: &str,
+        run: impl FnOnce(
+            &mut LibretroSession,
+            &mut Host<'_>,
+        ) -> Result<Step, retroflux_libretro::CoreError>,
+    ) -> AppResult<Counts> {
         self.video.digest.reset();
         self.audio.digest.reset();
         self.video.frames = 0;
         self.video.repeats = 0;
         self.audio.samples = 0;
-        if session.step(&mut self.host())? != Step::Continue {
+        if run(session, &mut self.host())? != Step::Continue {
             return Err(format!("{stage}: core requested shutdown").into());
         }
         if self.mode.0.is_none_or(|av| av.sample_rate_hz == 0.0) {
@@ -356,11 +570,13 @@ impl AvSink for Mode {
 }
 
 #[derive(Default)]
-struct Neutral;
+struct Pad {
+    a: bool,
+}
 
-impl InputSource for Neutral {
+impl InputSource for Pad {
     fn poll(&mut self) {}
-    fn state(&self, _: u32, _: Control) -> i16 {
-        0
+    fn state(&self, port: u32, control: Control) -> i16 {
+        i16::from(self.a && port == 0 && control == Button::A.control())
     }
 }

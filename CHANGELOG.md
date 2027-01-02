@@ -13,6 +13,13 @@
 - Recompiled code can reach a third `Region` directly. `Parts::regions` and
   `Access::extra` now have three entries: leave the last one empty (`&mut []`) or
   0 without one.
+- Restrict temporary checkpoints and rollback at runtime with
+  [live capability checks](docs/sdk-execution.md#choose-the-guarantee-not-just-a-buffer-size).
+  The libretro export keeps a fixed buffer size for the lifetime of the load.
+- Capture and restore temporary checkpoints, inspect live RAM mappings and
+  forward emulator cheats through `LibretroSession`. Lab can now
+  [check compiled exports](docs/export-conformance.md) and distinguish
+  [recorded cheat effects from oracle agreement](docs/retroarch-pilots.md#cheat-oracle-diagnostics).
 - Vulkan renderers can [request any subset of the 55 base device features](docs/sdk-video.md#optional-vulkan-features)
   with `VkRequirements::with_features` and check `VkContext::enabled_features`.
   Anisotropic samplers have dedicated shortcuts. `VkRequirements` has a new

@@ -20,7 +20,11 @@ const MODE: AvInfo = AvInfo {
 
 // Choose faults through content so every load in a check runs the same implementation.
 type Counter = TestCounter<false>;
-struct TestCounter<const REQUIRED: bool, const DETERMINISTIC: bool = true> {
+struct TestCounter<
+    const REQUIRED: bool,
+    const PORTABLE: bool = true,
+    const SERIALIZED: bool = false,
+> {
     fault: Vec<u8>,
     ticks: u8,
     live: Option<LiveMemory>,
@@ -28,18 +32,20 @@ struct TestCounter<const REQUIRED: bool, const DETERMINISTIC: bool = true> {
     pending: bool,
 }
 
-impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
-    for TestCounter<REQUIRED, DETERMINISTIC>
+impl<const REQUIRED: bool, const PORTABLE: bool, const SERIALIZED: bool> Emulator
+    for TestCounter<REQUIRED, PORTABLE, SERIALIZED>
 {
     const VIDEO: retroflux_sdk::Video = retroflux_sdk::Renderers::<()>::new()
         .or_pixels(retroflux_sdk::PixelFormat::Rgb565)
         .video();
-    const STATE_SUPPORT: StateSupport = if DETERMINISTIC {
+    const STATE_SUPPORT: StateSupport = if SERIALIZED {
+        StateSupport::Serialized
+    } else if PORTABLE {
         StateSupport::Deterministic
     } else {
         StateSupport::Basic
     };
-    const STATE_PORTABILITY: StatePortability = if DETERMINISTIC {
+    const STATE_PORTABILITY: StatePortability = if PORTABLE {
         StatePortability::Portable
     } else {
         StatePortability::SameSession
@@ -89,7 +95,7 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
     }
 
     fn av_info(&self) -> AvInfo {
-        if self.fault == b"dynamic AV" && self.pending {
+        if matches!(self.fault.as_slice(), b"dynamic AV" | b"masked AV") && self.pending {
             AvInfo {
                 frames_per_second: 50.,
                 ..MODE
@@ -112,9 +118,31 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
             assert!(frame.configure(self.av_info()));
         }
         self.ticks += 1;
-        let replay = frame.execution().phase == ExecutionPhase::Replay;
+        let execution = frame.execution();
+        let replay = execution.phase == ExecutionPhase::Replay;
+        if replay && !execution.video && !execution.audio {
+            match self.fault.as_slice() {
+                b"masked state" if frame.joypad(0).0 == 0x0202 => self.ticks += 1,
+                b"masked save" => frame.save_ram()[0].set(99),
+                b"masked stop" => return Ok(Step::Shutdown),
+                b"masked AV" => {
+                    self.pending = true;
+                    assert!(frame.configure(self.av_info()));
+                }
+                b"masked view" | b"repeat" | b"repeat audio" | b"repeat video" => {
+                    self.pending = true
+                }
+                _ => (),
+            }
+        }
         if self.fault == b"input" {
             self.ticks += frame.joypad(0).0.to_le_bytes()[0];
+        }
+        if self.fault == b"speculation" && frame.joypad(0).0 == 0 {
+            assert_eq!(frame.execution().phase, ExecutionPhase::Speculative);
+            if self.ticks == 3 {
+                return Err("second speculative step".into());
+            }
         }
         if self.fault == b"stop prediction" && frame.joypad(0).0 == 0 {
             return Ok(Step::Shutdown);
@@ -130,12 +158,24 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
             match self.fault.as_slice() {
                 b"late save" => save.set(0),
                 b"late rtc" => rtc.set(0),
-                b"late audio" => frame.write_audio_pairs(&[[1, 1]])?,
+                b"late audio" | b"fresh audio" => frame.write_audio_pairs(&[[1, 1]])?,
                 _ => (),
             }
         }
         frame.write_audio_pairs(&[[self.ticks.into(), audio]])?;
-        if self.fault == b"wrong format" {
+        if self.ticks == 3 && self.fault.starts_with(b"repeat") {
+            // The reference and visible replay can repeat frame 2. A hidden
+            // replay must redraw it instead of reusing a prefix or prediction.
+            assert_eq!(execution, Default::default());
+            assert_eq!(frame.repeat_frame(), !self.pending);
+            if self.pending {
+                let pixel = if self.fault == b"repeat video" { 99 } else { 2 };
+                frame.present_rgb565(&[pixel], 1, 1, 1)?;
+                if self.fault == b"repeat audio" {
+                    frame.write_audio_pairs(&[[1, 1]])?;
+                }
+            }
+        } else if self.fault == b"wrong format" {
             frame.present_xrgb8888(&[0], 1, 1, 1)?;
         } else {
             frame.present_rgb565(&[self.ticks.into()], 1, 1, 1)?;
@@ -146,7 +186,9 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
         if replay {
             match self.fault.as_slice() {
                 b"replay state" => self.ticks += 1,
-                b"replay audio" => frame.write_audio_pairs(&[[1, 1]])?,
+                b"replay audio" if frame.joypad(0).0 == 0x0202 => {
+                    frame.write_audio_pairs(&[[1, 1]])?
+                }
                 b"replay save" => frame.save_ram()[0].set(0),
                 b"replay rtc" => frame.rtc()[0].set(0),
                 b"replay too far" if self.ticks == 3 => return Err("past replay window".into()),
@@ -164,7 +206,7 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
     }
 
     fn system_ram(&self) -> &[u8] {
-        if self.fault == b"partial view" && self.pending {
+        if matches!(self.fault.as_slice(), b"partial view" | b"masked view") && self.pending {
             return &[99];
         }
         if self.fault == b"growing" && self.ticks > 0 {
@@ -174,6 +216,10 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
             return &[99];
         }
         std::slice::from_ref(&self.ticks)
+    }
+
+    fn rollback_available(&self) -> bool {
+        self.fault != b"real time"
     }
 
     fn state_bytes(&self) -> usize {
@@ -202,6 +248,10 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
         if context == StateContext::Rollback && self.fault == b"big endian" {
             self.ticks = u16::from_be_bytes(bytes.try_into()?).try_into()?;
             return Ok(());
+        }
+        if context == StateContext::SameBinary && self.fault == b"fresh audio" {
+            assert_eq!(self.ticks, 0);
+            self.pending = true;
         }
         let result = self.unserialize(bytes);
         if result.is_err() && context == StateContext::Normal && self.fault == b"broken normal hook"
@@ -475,6 +525,69 @@ fn rewind_keeps_newer_host_storage_and_replays_from_the_old_boundary() -> Result
 }
 
 #[test]
+fn runahead_discards_speculation_and_resumes_retained_inputs() -> Result<(), CoreError> {
+    let predicted = [Frame::default(); 2];
+    checks(b"input")
+        .memory(&[Channel::System])
+        .runahead(1, &predicted)?;
+    checks(b"replay audio").runahead(1, &predicted)?;
+    checks(b"stop prediction").runahead(1, &predicted)?;
+    fails(
+        checks(b"speculation").runahead(1, &predicted),
+        "prediction frame 3: second speculative step",
+    );
+    fails(
+        checks(b"late rtc").runahead(1, &predicted),
+        "frame 3: Rtc: offset",
+    );
+    fails(
+        checks(b"fresh audio").runahead(1, &predicted),
+        "SameBinary frame 3: Audio:",
+    );
+    Ok(())
+}
+
+#[test]
+fn runahead_accepts_noncanonical_states_and_respects_portability() -> Result<(), CoreError> {
+    let route = [Frame::default(); 3];
+    let portable =
+        Checks::<TestCounter<false, true, true>>::new(Content::Bytes(b"unwritten zero"), &route);
+    portable.runahead(0, &route)?;
+    let local = Checks::<TestCounter<false, false, true>>::new(Content::None, &route);
+    local.runahead(2, &route)?;
+    fails(
+        Checks::<TestCounter<false, false>>::new(Content::None, &route).runahead(1, &route),
+        "Serialized",
+    );
+    fails(checks(b"").runahead(1, &[]), "nonempty");
+    fails(checks(b"").runahead(3, &route), "at least one input");
+    Ok(())
+}
+
+#[test]
+fn runahead_checks_prediction_views_mode_and_restored_memory_before_resuming() {
+    let predicted = [Frame::default()];
+    fails(
+        live_checks(b"prediction").runahead(1, &predicted),
+        "prediction frame 2: Vram live allocation changed",
+    );
+    fails(
+        live_checks(b"restore").runahead(1, &predicted),
+        "Vram live allocation changed",
+    );
+    fails(
+        checks(b"dynamic AV").runahead(1, &predicted),
+        "prediction ended in an incompatible AV mode",
+    );
+    fails(
+        checks(b"ignore state")
+            .memory(&[Channel::System])
+            .runahead(1, &predicted),
+        "SameInstance frame 1 checkpoint: System:",
+    );
+}
+
+#[test]
 fn rollback_replays_only_the_prediction_window_then_resumes_retained_steps() -> Result<(), CoreError>
 {
     let prediction = [Frame::default(); 2];
@@ -492,6 +605,42 @@ fn rollback_replays_only_the_prediction_window_then_resumes_retained_steps() -> 
         checks(b"late rtc").rollback(1, &prediction[..1]),
         "rollback frame 3: Rtc: offset",
     );
+    Ok(())
+}
+
+#[test]
+fn rollback_checks_the_full_corrected_window_with_both_outputs_masked() {
+    let prediction = [Frame::default(); 2];
+    // Only the second corrected input triggers these faults.
+    fails(
+        checks(b"replay audio").rollback(0, &prediction),
+        "rollback frame 2: Audio:",
+    );
+    fails(
+        checks(b"masked state").rollback(0, &prediction),
+        "rollback masked frame 2: serialized state differs",
+    );
+    for (fault, message) in [
+        ("masked save", "Save: offset"),
+        ("masked view", "System: offset"),
+        ("masked stop", "shutdown differs"),
+        ("masked AV", "Av:"),
+    ] {
+        fails(
+            checks(fault.as_bytes())
+                .memory(&[Channel::System])
+                .rollback(0, &prediction),
+            &format!("rollback masked frame 1: {message}"),
+        );
+    }
+}
+
+#[test]
+fn rollback_from_checks_retained_output_after_masked_replay() -> Result<(), CoreError> {
+    let replay = |fault: &[u8]| checks(fault).rollback_from(1, &[Frame::default()], &[42, 1, 2, 3]);
+    replay(b"repeat")?;
+    fails(replay(b"repeat audio"), "rollback masked frame 3: Audio:");
+    fails(replay(b"repeat video"), "rollback masked frame 3: Video:");
     Ok(())
 }
 
@@ -527,6 +676,10 @@ fn rollback_requires_deterministic_state_and_a_real_correction() {
         Checks::<TestCounter<false, false>>::new(Content::None, &prediction)
             .rollback(0, &[Frame([1; FRAME_BYTES])]),
         "StateSupport::Deterministic",
+    );
+    fails(
+        checks(b"real time").rollback(1, &prediction),
+        "rollback state unavailable",
     );
     fails(
         checks(b"no states").rollback(0, &prediction),

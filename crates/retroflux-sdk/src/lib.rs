@@ -3,6 +3,7 @@
 
 mod content;
 mod execution;
+mod export_state;
 mod firmware;
 mod frame;
 mod geometry;
@@ -19,6 +20,7 @@ pub use content::PathContent;
 pub use execution::{
     Execution, ExecutionPhase, StateContext, StatePortability, StateSupport, Throttle, ThrottleMode,
 };
+pub use export_state::ExportStateFormat;
 pub use firmware::{FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
 pub use frame::{FrameContext, MotorState, Pixels, RendererAccess, read_cells, write_cells};
 pub use geometry::VideoGeometry;
@@ -284,6 +286,26 @@ pub trait Emulator: Sized {
     /// Sampled once after configured load, at most 256 MiB.
     fn state_bytes(&self) -> usize {
         Self::STATE_BYTES
+    }
+
+    /// Restrict all temporary checkpoints, including rollback, when a live
+    /// configuration depends on unsaved history (e.g. interframe blending).
+    /// This side-effect-free query does not affect ordinary saves or the
+    /// export's fixed capacity. It cannot promote [`Self::STATE_SUPPORT`].
+    fn checkpoints_available(&self) -> bool {
+        true
+    }
+
+    /// Further restrict [`StateContext::Rollback`] for the current load and live options.
+    /// For example, return `false` when a cartridge uses a real-time clock
+    /// rather than emulated time. This cannot promote weaker [`Self::STATE_SUPPORT`]
+    /// or relax the portability requirement for [`StateSupport::Deterministic`].
+    ///
+    /// [`NativeSession`] checks before rollback capture and restore, even for
+    /// previously captured bytes. Keep this query free of side effects. It does
+    /// not change other contexts, the fixed export size or [`Self::ATOMIC_RESTORE`].
+    fn rollback_available(&self) -> bool {
+        true
     }
 
     /// Reset machine state without changing the loaded AV mode.

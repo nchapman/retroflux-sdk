@@ -301,7 +301,10 @@ in an emulator.
   snapshots. For `Deterministic`, [rollback checkpoints](docs/sdk-execution.md#rollback-encoding)
   must match byte for byte across compatible hosts. Fixed little-endian and
   big-endian formats both qualify. Verify [corrected-input replay](docs/conformance.md#replay-corrected-inputs)
-  separately.
+  separately. Use `Emulator::checkpoints_available` to disallow temporary
+  states with unrecorded history, and `Emulator::rollback_available` for
+  rollback-only restrictions like wall time. Check a trusted export with
+  [`--require-rollback`](docs/export-conformance.md#corrected-input-replay).
 - **Options.** The SDK supports configurable cores. For Retroflux's own
   emulators, [reserve settings for player needs](docs/design.md#make-the-engineering-decisions);
   don't expose competing audio algorithms or accuracy levels.

@@ -12,6 +12,10 @@ pub(super) struct Observation {
     pub(super) loaded: bool,
     pub(super) previous_frame: bool,
     restored: bool,
+    latched_a: bool,
+    pub(super) restored_temporary: bool,
+    pub(super) captured_temporary: bool,
+    masked_replay: bool,
     timing: i16,
     tray_open: bool,
     first_disc: u32,
@@ -44,6 +48,10 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "state-disc"
             | "state-playlist"
             | "state-skip-video"
+            | "state-live"
+            | "state-live-offset"
+            | "state-live-moved"
+            | "state-live-stale"
             | "state-memory"
             | "state-memory-transient"
             | "state-memory-late"
@@ -51,6 +59,28 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "state-video-drift"
             | "state-audio-drift"
             | "state-context"
+            | "state-context-checkpoints"
+            | "state-context-checkpoints-cheat"
+            | "state-context-checkpoints-cheat-leak"
+            | "state-context-checkpoints-cheat-lost"
+            | "state-context-checkpoints-cheat-sticky"
+            | "state-context-checkpoints-cheat-ram"
+            | "state-context-checkpoints-leak"
+            | "state-context-checkpoints-fresh"
+            | "state-context-checkpoints-ignored"
+            | "state-context-checkpoints-unavailable"
+            | "state-context-checkpoints-rtc"
+            | "state-context-checkpoints-frozen"
+            | "state-context-checkpoints-audio"
+            | "state-context-checkpoints-bytes"
+            | "state-context-checkpoints-av-query"
+            | "state-context-checkpoints-warm-mode"
+            | "state-context-checkpoints-spec-mode"
+            | "state-context-checkpoints-restore-mode"
+            | "state-context-checkpoints-capture-mode"
+            | "state-context-checkpoints-muted"
+            | "state-context-checkpoints-muted-tail"
+            | "state-context-checkpoints-neutral"
             | "state-context-fast"
             | "state-context-resize"
             | "state-context-static"
@@ -214,10 +244,18 @@ impl Core {
                 self.observation.rgb565
             ));
         }
+        if self.scenario.starts_with("state-context-checkpoints") {
+            self.observation.latched_a = false;
+            super::SAVE_RAM.with(|ram| ram[0].set(0));
+            super::RTC.with(|rtc| rtc[0].set(42));
+        }
         // Only a playlist core has a first disc other than zero.
         self.frame = self.observation.first_disc;
         self.observation.previous_frame = false;
         self.observation.loaded = loaded;
+        if loaded && self.scenario.starts_with("state-live") {
+            super::live_ram::publish(self);
+        }
         self.observation.restored = false;
         trace(&format!("content mode={mode} loaded={loaded}"));
         loaded
@@ -225,6 +263,22 @@ impl Core {
 
     pub(super) fn observe_frame(&mut self) {
         trace(&format!("run frame={}", self.frame));
+        let checkpoints = self.scenario.starts_with("state-context-checkpoints");
+        let mut phase = u32::MAX;
+        let mut mask = u32::MAX;
+        if checkpoints {
+            self.request(GET_EXECUTION_PHASE, &mut phase);
+            self.request(GET_AUDIO_VIDEO_ENABLE, &mut mask);
+            trace(&format!("phase={phase} mask={mask}"));
+            if (self.scenario.ends_with("-warm-mode") && self.frame == 0)
+                || (self.scenario.ends_with("-spec-mode") && phase == 2)
+            {
+                let mut av = new_av();
+                av.geometry.width = 2;
+                av.geometry.height = 2;
+                assert!(self.request(SET_SYSTEM_AV_INFO, &mut av));
+            }
+        }
         POLL.get().unwrap()();
         trace("poll");
         let input = |port, device, index, id| {
@@ -243,6 +297,37 @@ impl Core {
             return;
         }
         let mut samples = [input(1, 5, 1, 0), input(0, 1, 0, 8), -7, self.frame as i16];
+        let blocked = self.cheat && samples[1] != 0;
+        if self.scenario.starts_with("state-context-checkpoints-cheat") {
+            // An enabled flag in RAM persists even between button presses.
+            let stale = self.scenario.ends_with("-ram") && self.observation.restored;
+            super::CHEAT_RAM.set(u8::from(self.cheat || stale));
+            super::RTC.with(|rtc| rtc[1].set(u8::from(blocked)));
+            if blocked {
+                samples[1] = 0;
+            } else if self.cheat {
+                samples[2] += 1;
+            }
+        }
+        if checkpoints {
+            self.observation.latched_a = samples[1] != 0 && !self.scenario.ends_with("-ignored");
+            if phase == 1 && self.scenario.ends_with("-audio") {
+                samples[2] += 1;
+            }
+            if phase == 1 {
+                if self.scenario.ends_with("-neutral") {
+                    self.observation.latched_a = false;
+                }
+                if self.scenario.ends_with("-bytes")
+                    || (mask == 0 && self.scenario.ends_with("-muted"))
+                {
+                    self.observation.latched_a = !self.observation.latched_a;
+                }
+                self.observation.masked_replay = mask == 0;
+            } else if self.observation.masked_replay && self.scenario.ends_with("-muted-tail") {
+                samples[2] += 1;
+            }
+        }
         // One write before the default midpoint. Reading the old value also
         // makes an ordinary state-only rewind observable in the audio.
         if self.scenario.starts_with("state-context-early") {
@@ -265,7 +350,9 @@ impl Core {
             });
             super::RTC.with(|rtc| {
                 samples[1] = i16::from(rtc[0].get());
-                rtc[0].set(rtc[0].get().wrapping_add(1));
+                if !self.observation.latched_a || !self.scenario.ends_with("-frozen") {
+                    rtc[0].set(rtc[0].get().wrapping_add(1));
+                }
             });
         }
         // These scenarios expose the diagnostic buffer as system RAM only.
@@ -279,6 +366,10 @@ impl Core {
         }
         if self.scenario == "state-audio-drift" && self.observation.restored {
             samples[2] += 1;
+        }
+        if mask == 0 {
+            self.frame += 1;
+            return;
         }
         let consumed = BATCH.get().unwrap()(samples.as_ptr(), 2);
         trace(&format!("audio submitted=2 consumed={consumed}"));
@@ -298,7 +389,7 @@ impl Core {
             duplicate = (self.observation.previous_frame || self.scenario == "state-context-fast")
                 && accepted
                 && supported;
-        } else if self.frame == 2 {
+        } else if self.frame == 2 && !checkpoints {
             let mut g = resized();
             let accepted = self.request(SET_GEOMETRY, &mut g);
             trace(&format!(
@@ -316,7 +407,7 @@ impl Core {
             }
         }
         let mut pixels = [1u16, 2, 99, 3, 4, 99];
-        if self.scenario == "state-video-drift" && self.observation.restored {
+        if blocked || (self.scenario == "state-video-drift" && self.observation.restored) {
             pixels[0] = 0xffff;
         }
         let data = if duplicate {
@@ -334,6 +425,10 @@ impl Core {
             "video format={format} width={width} height={height} pitch=6 duplicate={duplicate}"
         ));
         self.observation.previous_frame = true;
+        if checkpoints {
+            self.frame += 1;
+            return;
+        }
         // A frontend may decline shutdown. Stay in the serializable final
         // state and keep polling without repeating the transition.
         let finished = self.frame == 2;
@@ -358,7 +453,7 @@ extern "C" fn retro_set_controller_port_device(port: u32, device: u32) {
     }
 }
 
-// The counter is the fixture's only emulated state. Negotiated frontend
+// Checkpoint scenarios also latch A in the high bit. Negotiated frontend
 // capabilities are not portable state, and restoring invalidates frame reuse.
 type State = [u8; 4];
 
@@ -411,8 +506,22 @@ extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
             && !data.is_null()
             && size >= size_of::<State>();
         if accepted {
+            let mut state = core.frame;
+            if core.scenario.starts_with("state-live") {
+                state = super::live_ram::capture(state);
+            }
+            if core.scenario.starts_with("state-context-checkpoints") {
+                let mut context = 0u32;
+                core.request(GET_SAVESTATE_CONTEXT, &mut context);
+                core.observation.captured_temporary = context != 0;
+                trace(&format!("checkpoint capture={context}"));
+                if context == 3 && core.scenario.ends_with("-unavailable") {
+                    return false;
+                }
+                state |= u32::from(core.observation.latched_a) << 31;
+            }
             // SAFETY: The frontend lends size writable bytes. State has alignment 1.
-            unsafe { data.cast::<State>().write(core.frame.to_le_bytes()) };
+            unsafe { data.cast::<State>().write(state.to_le_bytes()) };
         }
         trace(&format!(
             "serialize size={size} accepted={accepted} frame={}",
@@ -446,10 +555,21 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             && valid_size
         {
             // SAFETY: The frontend lends size initialized bytes. State has alignment 1.
-            let frame = u32::from_le_bytes(unsafe { data.cast::<State>().read() });
+            let mut frame = u32::from_le_bytes(unsafe { data.cast::<State>().read() });
+            if core.scenario.starts_with("state-live") {
+                frame = super::live_ram::restore(frame, core.scenario == "state-live-stale");
+            }
+            let checkpoints = core.scenario.starts_with("state-context-checkpoints");
+            if checkpoints {
+                core.observation.latched_a = frame >> 31 != 0;
+                frame &= 0x7fff_ffff;
+            }
             // Only the scripted observations end after three frames.
-            if core.scenario == "save-subsystem" || frame <= 3 {
+            if checkpoints || core.scenario == "save-subsystem" || frame <= 3 {
                 core.frame = frame;
+                if core.scenario == "state-context-checkpoints-cheat-lost" {
+                    core.cheat = false;
+                }
                 match core.scenario.as_str() {
                     "state-context-early-rollback" => {
                         super::SAVE_RAM.with(|ram| ram[0].set(u8::from(frame != 0)))
@@ -459,6 +579,25 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
                         super::RTC.with(|rtc| rtc[0].set(42 + frame as u8))
                     }
                     _ => {}
+                }
+                if checkpoints {
+                    let mut context = 0u32;
+                    if !core.scenario.ends_with("-av-query") {
+                        core.request(GET_SAVESTATE_CONTEXT, &mut context);
+                    }
+                    core.observation.restored_temporary = context != 0;
+                    trace(&format!("checkpoint restore={context}"));
+                    // On this route both counters advance exactly once per frame.
+                    if context != 0 {
+                        if context != 2 || core.scenario != "state-context-checkpoints-fresh" {
+                            super::SAVE_RAM.with(|ram| ram[0].set(frame as u8));
+                        }
+                        if core.scenario != "state-context-checkpoints-leak"
+                            && !(context == 3 && core.scenario.ends_with("-rtc"))
+                        {
+                            super::RTC.with(|rtc| rtc[0].set(42u8.wrapping_add(frame as u8)));
+                        }
+                    }
                 }
                 if core.scenario == "state-memory-transient" {
                     super::SAVE_RAM.with(|ram| ram[0].set(1));

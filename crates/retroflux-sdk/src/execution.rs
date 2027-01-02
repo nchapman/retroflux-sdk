@@ -67,12 +67,14 @@ pub enum StateSupport {
     /// Ordinary saves only. No promise of frame-exact replay.
     #[default]
     Basic,
-    /// Complete local snapshots in temporary contexts. A host that uses
+    /// Complete local snapshots when [`crate::Emulator::checkpoints_available`].
+    /// A host that uses
     /// `Normal` for rewind still leaves persistent storage untouched.
     Serialized,
     /// Corrected inputs replay identically across compatible peers. Requires
     /// [`StatePortability::Portable`] and canonical [`StateContext::Rollback`]
-    /// bytes. Verify both the encoding and replay before opting in.
+    /// bytes. Verify both the encoding and replay before opting in. Restrict
+    /// incompatible loads or options with [`crate::Emulator::rollback_available`].
     Deterministic,
 }
 

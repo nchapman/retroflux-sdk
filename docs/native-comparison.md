@@ -195,9 +195,10 @@ fn check_export<E: Emulator>(
   refusal. It checks both refusals, state and persistent bytes, then compares
   continuation with an uninterrupted control. This counts two inputs and
   advances the machines by one step. Don't assume arbitrary imports are atomic.
-- `checkpoint()` compares both `SaveState` images byte for byte and keeps one
-  copy. `restore()` sends those identical bytes through both restore paths,
-  not a battery or clock snapshot. To check exact continuation, also restore
+- `checkpoint()` compares machine bytes and returns the raw native image.
+  For temporary-capable exports it also checks the SDK header, Normal tag,
+  storage layout and zero padding. `restore()` and corruption checks wrap
+  the same machine bytes for the export, never a battery or clock snapshot. To check exact continuation, also restore
   any required host state. Use only compatible checkpoints from this pair.
 - Propagate the first `parity::Error` and stop. `Divergence` includes the frame
   and `Difference` (native is reference); `State` reports the first differing

@@ -4,7 +4,7 @@ use retroflux_sdk::{
     StateSupport, Throttle, ThrottleMode,
 };
 
-use super::{Callbacks, states::StateFormat, sys};
+use super::{Callbacks, ExportStateFormat, sys};
 
 #[derive(Default)]
 pub(super) struct Queries {
@@ -141,9 +141,9 @@ impl Queries {
 impl Callbacks {
     /// libretro.h forbids retro_serialize_size from growing during a load.
     /// Reserve the complete temporary layout even for disk saves (zero padding).
-    pub fn register_states<E: Emulator>(&self, session: &NativeSession<E>) -> StateFormat {
-        let format = StateFormat::new(session);
-        if format.capacity == 0 {
+    pub fn register_states<E: Emulator>(&self, session: &NativeSession<E>) -> ExportStateFormat {
+        let format = ExportStateFormat::new(session);
+        if format.capacity() == 0 {
             return format;
         }
         let mut restrictions = match E::STATE_PORTABILITY {
@@ -171,7 +171,7 @@ impl Callbacks {
                 && (!accepted
                     || flags & u64::from(sys::RETRO_SERIALIZATION_QUIRK_SINGLE_SESSION) == 0)
             {
-                return StateFormat::default();
+                return ExportStateFormat::default();
             }
         }
         format

@@ -113,8 +113,35 @@ impl<'a, E: Emulator> Checks<'a, E> {
         self.run("restore", Some((at, Change::Restore)), Machine::step)
     }
 
+    /// Discard a nonempty speculative window in place, then separately test
+    /// a fresh-load transfer unless states are session-local. Both resume the
+    /// ordinary route at `at`. Requires serialized or deterministic states.
+    pub fn runahead(&self, at: usize, predicted: &[Frame]) -> Result<(), CoreError> {
+        if E::STATE_SUPPORT == StateSupport::Basic {
+            return Err("runahead: requires StateSupport::Serialized or Deterministic".into());
+        }
+        if predicted.is_empty() {
+            return Err("runahead: need a nonempty prediction".into());
+        }
+        self.run(
+            "runahead SameInstance",
+            Some((at, Change::Speculate(predicted))),
+            Machine::step,
+        )?;
+        if E::STATE_PORTABILITY != StatePortability::SameSession {
+            self.run(
+                "runahead SameBinary",
+                Some((at, Change::Transfer)),
+                Machine::step,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Run `predicted` after `at` inputs, then restore the other session's
     /// rollback checkpoint and replay that window with the route's inputs.
+    /// Check visible replay, then repeat with fresh sessions and both outputs
+    /// disabled during replay. Leave a retained tail to check resumed output.
     /// Require deterministic rollback bytes even without `.with_state()`.
     /// Use [`Self::rollback_from`] to check a second host's encoding.
     pub fn rollback(&self, at: usize, predicted: &[Frame]) -> Result<(), CoreError> {
@@ -152,17 +179,20 @@ impl<'a, E: Emulator> Checks<'a, E> {
         if predicted == corrected {
             return Err("rollback: need at least one different predicted input".into());
         }
-        self.run(
-            "rollback",
-            Some((
-                at,
-                Change::Rollback {
-                    predicted,
-                    checkpoint,
+        for (name, present) in [("rollback", true), ("rollback masked", false)] {
+            let change = Change::Rollback {
+                predicted,
+                checkpoint,
+                execution: Execution {
+                    phase: ExecutionPhase::Replay,
+                    video: present,
+                    audio: present,
+                    ..Execution::default()
                 },
-            )),
-            Machine::step,
-        )
+            };
+            self.run(name, Some((at, change)), Machine::step)?;
+        }
+        Ok(())
     }
 
     /// Restore the machine at `at` in place after advancing to `newer`. Require
@@ -251,11 +281,22 @@ impl<'a, E: Emulator> Checks<'a, E> {
         let mut right =
             Machine::load(self).map_err(|e| format!("{name} frame 0 candidate: {e}"))?;
         let replay = match change {
-            Some((at, Change::Rollback { predicted, .. })) => Some(at..at + predicted.len()),
+            Some((
+                at,
+                Change::Rollback {
+                    predicted,
+                    execution,
+                    ..
+                },
+            )) => Some((at + 1..=at + predicted.len(), execution)),
             _ => None,
         };
         for frame in 0..=self.frames.len() {
             let context = |e: CoreError| format!("{name} frame {frame}: {e}");
+            let execution = replay
+                .as_ref()
+                .filter(|(window, _)| window.contains(&frame))
+                .map_or_else(Execution::default, |(_, execution)| *execution);
             if frame > 0 {
                 let mut input = self.frames[frame - 1];
                 left.capture.begin();
@@ -263,23 +304,16 @@ impl<'a, E: Emulator> Checks<'a, E> {
                 left.session
                     .step(&mut left.capture.host(&mut input))
                     .map_err(|e| format!("{name} frame {frame} reference: {e}"))?;
-                if replay
-                    .as_ref()
-                    .is_some_and(|window| window.contains(&(frame - 1)))
-                {
-                    right.session.step_in(
-                        &mut right.capture.host(&mut input),
-                        Execution {
-                            phase: ExecutionPhase::Replay,
-                            ..Execution::default()
-                        },
-                    )
+                if execution.phase == ExecutionPhase::Replay {
+                    right
+                        .session
+                        .step_in(&mut right.capture.host(&mut input), execution)
                 } else {
                     step(&mut right, &mut input, frame - 1)
                 }
                 .map_err(|e| format!("{name} frame {frame} candidate: {e}"))?;
             }
-            self.compare(&mut left, &mut right, replay.is_some())
+            self.compare(&mut left, &mut right, replay.is_some(), execution)
                 .map_err(context)?;
             if left.session.is_shutdown() && frame < self.frames.len() {
                 return Err(format!("{name} frame {frame}: shutdown before route end").into());
@@ -289,7 +323,9 @@ impl<'a, E: Emulator> Checks<'a, E> {
             {
                 self.change(at, action, &mut left, &mut right)
                     .map_err(|e| match action {
-                        Change::Rollback { .. } => format!("{name} frame {frame} checkpoint: {e}"),
+                        Change::Rollback { .. } | Change::Speculate(_) | Change::Transfer => {
+                            format!("{name} frame {frame} checkpoint: {e}")
+                        }
                         _ => format!("{name} frame {frame} during {action:?}: {e}"),
                     })?;
             }
@@ -305,33 +341,33 @@ impl<'a, E: Emulator> Checks<'a, E> {
         right: &mut Machine<E>,
     ) -> Result<(), CoreError> {
         match action {
+            Change::Speculate(predicted) => {
+                let state = right.state_for(StateContext::SameInstance, 0)?;
+                right.predict(at, predicted, ExecutionPhase::Speculative)?;
+                right.check_restore_mode(left, "prediction ended in")?;
+                right
+                    .session
+                    .unserialize_for(StateContext::SameInstance, &state)?;
+            }
+            Change::Transfer => {
+                let state = right.state_for(StateContext::SameBinary, 0)?;
+                let mut fresh = Machine::load(self)?;
+                fresh.check_restore_mode(right, "fresh load has")?;
+                fresh
+                    .session
+                    .unserialize_for(StateContext::SameBinary, &state)?;
+                *right = fresh;
+            }
             Change::Rollback {
                 predicted,
                 checkpoint,
+                ..
             } => {
                 let local = left.state_for(StateContext::Rollback, 0)?;
                 if let Some(peer) = checkpoint {
                     equal_state(&local, peer).map_err(|e| format!("peer {e}"))?;
                 }
-                // Discard predicted presentations, including the image a repeat would use.
-                let mut capture = right.capture.clone();
-                for (i, mut input) in predicted.iter().copied().enumerate() {
-                    let frame = at + i + 1;
-                    capture.begin();
-                    right
-                        .session
-                        .step(&mut capture.host(&mut input))
-                        .map_err(|e| format!("prediction frame {frame}: {e}"))?;
-                    right
-                        .verify_views()
-                        .map_err(|e| format!("prediction frame {frame}: {e}"))?;
-                    capture
-                        .finish()
-                        .map_err(|e| format!("prediction frame {frame}: {e}"))?;
-                    if right.session.is_shutdown() {
-                        return Err(format!("shutdown at prediction frame {frame}").into());
-                    }
-                }
+                right.predict(at, predicted, ExecutionPhase::Retained)?;
                 right.check_restore_mode(left, "prediction ended in")?;
                 right
                     .session
@@ -380,7 +416,12 @@ impl<'a, E: Emulator> Checks<'a, E> {
         // No output from the preceding step belongs to this new boundary.
         left.capture.begin();
         right.capture.begin();
-        self.compare(left, right, matches!(action, Change::Rollback { .. }))
+        self.compare(
+            left,
+            right,
+            matches!(action, Change::Rollback { .. }),
+            Execution::default(),
+        )
     }
 
     fn compare(
@@ -388,6 +429,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
         left: &mut Machine<E>,
         right: &mut Machine<E>,
         rollback: bool,
+        execution: Execution,
     ) -> Result<(), CoreError> {
         if left.session.is_shutdown() != right.session.is_shutdown() {
             return Err("shutdown differs".into());
@@ -399,8 +441,17 @@ impl<'a, E: Emulator> Checks<'a, E> {
             a.av.ok_or("reference AV unavailable")?,
             b.av.ok_or("candidate AV unavailable")?,
         )?;
-        equal(Channel::Video, a.video, b.video)?;
-        equal(Channel::Audio, a.audio, b.audio)?;
+        // The reference stays visible. Only the candidate's replay sinks are masked.
+        equal(
+            Channel::Video,
+            if execution.video { a.video } else { &[] },
+            b.video,
+        )?;
+        equal(
+            Channel::Audio,
+            if execution.audio { a.audio } else { &[] },
+            b.audio,
+        )?;
         for (reference, candidate) in left.views.iter().zip(&right.views) {
             let channel = reference.channel;
             let a = reference.read(&left.session)?;
@@ -427,9 +478,12 @@ impl<'a, E: Emulator> Checks<'a, E> {
 
 #[derive(Clone, Copy, Debug)]
 enum Change<'a> {
+    Speculate(&'a [Frame]),
+    Transfer,
     Rollback {
         predicted: &'a [Frame],
         checkpoint: Option<&'a [u8]>,
+        execution: Execution,
     },
     Reset(Reset),
     Restore,
@@ -465,6 +519,41 @@ impl<E: Emulator> Machine<E> {
 
     fn step(&mut self, input: &mut Frame, _: usize) -> Result<Step, CoreError> {
         self.session.step(&mut self.capture.host(input))
+    }
+
+    fn predict(
+        &mut self,
+        at: usize,
+        predicted: &[Frame],
+        phase: ExecutionPhase,
+    ) -> Result<(), CoreError> {
+        // Discard predicted presentations, including the image a repeat would use.
+        let mut capture = self.capture.clone();
+        for (i, mut input) in predicted.iter().copied().enumerate() {
+            let frame = at + i + 1;
+            let context = |e: CoreError| format!("prediction frame {frame}: {e}");
+            capture.begin();
+            let step = self
+                .session
+                .step_in(
+                    &mut capture.host(&mut input),
+                    Execution {
+                        phase,
+                        ..Execution::default()
+                    },
+                )
+                .map_err(context)?;
+            self.verify_views().map_err(context)?;
+            capture.finish().map_err(|e| context(e.into()))?;
+            if self.session.is_shutdown() {
+                return Err(format!("shutdown at prediction frame {frame}").into());
+            }
+            // A speculative shutdown ends only the discarded branch.
+            if step == Step::Shutdown {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn verify_views(&self) -> Result<(), CoreError> {

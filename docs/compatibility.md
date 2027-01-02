@@ -22,10 +22,22 @@ an assertion that every frontend offers the same controls.
 | Messages and logging | Console messages and logging | Frame messages | Basic messages; firmware diagnostics use frontend logging or stderr |
 | [Disc control](sdk-discs.md) | Switch existing images, read metadata | Optional drive and playlist edits | Extended table, legacy fallback |
 | Performance | Provides callbacks and records hints | Optional level, not perf counters | Publishes level |
-| [Live memory and achievements](sdk-memory.md) | Records declarations, no maps or service | Live views, descriptors and explicit policy | Publishes maps and declarations |
-| [Execution](sdk-execution.md) | Retained playback, ordinary states | Phase, A/V, timing, temporary states | Queries host intent and serialization context |
+| [Live memory and achievements](sdk-memory.md) | RAM snapshots, full-span descriptor checks and achievement declarations; no address decoder or service | Live views, descriptors and explicit policy | Publishes maps and declarations |
+| [Execution](sdk-execution.md) | Retained, speculative and replay steps; ordinary, local and rollback snapshots | Phase, A/V, timing, temporary states | Queries host intent and serialization context |
 | [Subsystems](sdk-subsystems.md) | [Headless launch](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/frontend-subsystems.md) | Multi-slot loads and independent storage | Publishes declarations and loads special content |
-| Cheats | No host controls | Indexed codes and reset | Forwards both ABI calls |
+| Core-native cheats | Forwards indexed codes and clear; no support probe | Optional `Cheats` with rejection errors | Forwards both ABI calls |
+
+Between frames, `LibretroSession::set_cheat` forwards the caller's index,
+enabled flag and nonempty, NUL-free code. `clear_cheats` requests a cheat
+reset, not a machine reset. [Both ABI calls return void](../crates/retroflux-libretro-sys/libretro.h#L10050-L10066):
+success means the call completed, not that the core accepted a code.
+[RetroArch's cheat manager](https://github.com/libretro/RetroArch/blob/826f279e7aed41dce7687637e26ad0faf7920251/cheat_manager.c#L97-L121)
+clears and renumbers enabled emulator codes when applying its list. That's
+frontend policy, not part of the [imported session API](../crates/retroflux-libretro/tests/cheats.rs).
+
+RAM edits are separate: `ram_mapping` checks a matching full system or video
+RAM span. The unsafe `write_mapped_byte` also requires the caller to know
+that the core permits exclusive frontend writes.
 
 For the next SDK/export audit, check the [pinned ABI](clean-room.md#libretro-api-1),
 compare native and exported behavior on the same fixture, then record which

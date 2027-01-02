@@ -41,6 +41,20 @@ impl FastForwardOverride {
     }
 }
 
+// Retain only numeric identities, never a pointer to dereference. The map
+// header, array and names may all be temporary callback arguments.
+pub(super) struct RamSpan {
+    address: usize,
+    len: usize,
+    flags: u64,
+}
+
+impl RamSpan {
+    pub(super) fn matches(&self, address: usize, len: usize, flag: u32) -> bool {
+        self.address == address && self.len == len && self.flags & u64::from(flag) != 0
+    }
+}
+
 /// All storage handed to the core lives through retro_deinit. Moving a CString
 /// (including by rehashing the table) does not move its character buffer.
 pub(super) struct Environment {
@@ -55,6 +69,10 @@ pub(super) struct Environment {
     save: CString,
     pub(super) options: Options,
     pub(super) quirks: SerializationQuirks,
+    pub(super) state_context: retro_savestate_context,
+    pub(super) context_queried: bool,
+    pub(super) phase: retro_execution_phase,
+    pub(super) replay_muted: bool,
     pub(super) allow_override: bool,
     pub(super) log_level: super::CoreLogLevel,
     pub(super) pacing: Pacing,
@@ -63,6 +81,7 @@ pub(super) struct Environment {
     pub(super) fast_forward_override: Option<FastForwardOverride>,
     pub(super) no_game: bool,
     pub(super) supports_achievements: Option<bool>,
+    pub(super) ram_spans: Vec<RamSpan>,
     pub(super) performance_level: Option<u32>,
     pub(super) content_overrides: Option<ContentOverrides>,
     pub(super) subsystems: Vec<super::Subsystem>,
@@ -143,6 +162,10 @@ impl Environment {
             save: directory(dirs.save)?,
             options: Options::new(options),
             quirks: SerializationQuirks::default(),
+            state_context: RETRO_SAVESTATE_CONTEXT_NORMAL,
+            context_queried: false,
+            phase: RETRO_EXECUTION_PHASE_RETAINED,
+            replay_muted: false,
             allow_override: false,
             log_level: super::CoreLogLevel::Info,
             pacing: Pacing::Unblocked,
@@ -151,6 +174,7 @@ impl Environment {
             fast_forward_override: None,
             no_game: false,
             supports_achievements: None,
+            ram_spans: Vec::new(),
             performance_level: None,
             content_overrides: None,
             // SAFETY: The no-game descriptor contains only null pointers, zero size and false flags.
@@ -183,6 +207,19 @@ impl Environment {
         retro_throttle_state { mode, rate }
     }
 
+    pub(super) fn av_info(av: retro_system_av_info) -> AvInfo {
+        let g = av.geometry;
+        AvInfo {
+            geometry: Geometry {
+                width: g.base_width,
+                height: g.base_height,
+                aspect_ratio: (g.aspect_ratio > 0.0).then_some(g.aspect_ratio),
+            },
+            frames_per_second: av.timing.fps,
+            sample_rate_hz: av.timing.sample_rate,
+        }
+    }
+
     pub(super) fn configure(&mut self, sink: &mut dyn AvSink, av: retro_system_av_info) -> bool {
         let g = av.geometry;
         #[cfg(vulkan_host)]
@@ -193,20 +230,11 @@ impl Environment {
         {
             return false;
         }
-        let t = av.timing;
         if g.base_width > g.max_width || g.base_height > g.max_height || !g.aspect_ratio.is_finite()
         {
             return false;
         }
-        let info = AvInfo {
-            geometry: Geometry {
-                width: g.base_width,
-                height: g.base_height,
-                aspect_ratio: (g.aspect_ratio > 0.0).then_some(g.aspect_ratio),
-            },
-            frames_per_second: t.fps,
-            sample_rate_hz: t.sample_rate,
-        };
+        let info = Self::av_info(av);
         if !info.is_valid() {
             return false;
         }
@@ -507,26 +535,29 @@ impl Environment {
                     return true;
                 }
                 RETRO_ENVIRONMENT_GET_EXECUTION_PHASE => {
-                    // Playback of a recording is not a rollback with corrected inputs.
                     if !data.is_null() {
-                        data.cast::<retro_execution_phase>()
-                            .write(RETRO_EXECUTION_PHASE_RETAINED);
+                        data.cast::<retro_execution_phase>().write(self.phase);
                     }
                     return true;
                 }
                 RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT => {
-                    // States must remain usable across sessions, including for seek.
                     if !data.is_null() {
+                        self.context_queried = true;
                         data.cast::<retro_savestate_context>()
-                            .write(RETRO_SAVESTATE_CONTEXT_NORMAL);
+                            .write(self.state_context);
                     }
                     return true;
                 }
                 RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE => {
-                    // Muted and headless runs still count source output.
+                    // Ordinary headless runs count source output. Only explicit
+                    // masked replay mirrors RetroArch's disabled AV flags.
                     if !data.is_null() {
                         data.cast::<retro_av_enable_flags>()
-                            .write(RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO);
+                            .write(if self.replay_muted {
+                                0
+                            } else {
+                                RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO
+                            });
                     }
                     return true;
                 }
@@ -599,6 +630,33 @@ impl Environment {
                 RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL => {
                     self.performance_level = Some(data.cast::<u32>().read());
                 }
+                RETRO_ENVIRONMENT_SET_MEMORY_MAPS => {
+                    self.ram_spans.clear();
+                    let map = data.cast::<retro_memory_map>().read();
+                    if map.num_descriptors == 0 {
+                        return true;
+                    }
+                    if map.descriptors.is_null() || map.num_descriptors > 4096 {
+                        return false;
+                    }
+                    let descriptors =
+                        std::slice::from_raw_parts(map.descriptors, map.num_descriptors as usize);
+                    for descriptor in descriptors {
+                        // Only explicit, zero-offset spans can witness the full
+                        // standard buffer without inferring address masks.
+                        if descriptor.offset == 0
+                            && descriptor.len != 0
+                            && !descriptor.ptr.is_null()
+                            && descriptor.flags & u64::from(RETRO_MEMDESC_CONST) == 0
+                        {
+                            self.ram_spans.push(RamSpan {
+                                address: descriptor.ptr.addr(),
+                                len: descriptor.len,
+                                flags: descriptor.flags,
+                            });
+                        }
+                    }
+                }
                 RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS => {
                     self.supports_achievements = Some(data.cast::<bool>().read());
                 }
@@ -668,6 +726,20 @@ impl SerializationQuirks {
         // preventing ordinary playback. The header specifies one declaration.
         self.0 |= flags;
         (flags & Self::SUPPORTED) | u64::from(RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE)
+    }
+
+    pub(super) fn check_checkpoint(&self, kind: super::CheckpointKind) -> Result<(), CoreError> {
+        let local = RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT
+            | RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT;
+        if kind == super::CheckpointKind::Rollback && self.0 & u64::from(local) != 0 {
+            return Err(CoreError::SaveState("rollback requires portable states"));
+        }
+        if self.0 & u64::from(RETRO_SERIALIZATION_QUIRK_INCOMPLETE) != 0 {
+            return Err(CoreError::SaveState(
+                "incomplete states cannot be used for checkpoints",
+            ));
+        }
+        self.check_persistent()
     }
 
     pub(super) fn check_persistent(&self) -> Result<(), CoreError> {
@@ -1642,6 +1714,21 @@ mod tests {
             0
         );
         quirks.check_persistent().unwrap();
+    }
+
+    #[test]
+    fn architecture_restrictions_allow_local_snapshots_but_not_peer_rollback() {
+        use crate::CheckpointKind::{Rollback, SameBinary, SameInstance};
+        for flag in [
+            RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT,
+            RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT,
+        ] {
+            let mut quirks = SerializationQuirks::default();
+            quirks.negotiate(u64::from(flag));
+            quirks.check_checkpoint(SameInstance).unwrap();
+            quirks.check_checkpoint(SameBinary).unwrap();
+            assert!(quirks.check_checkpoint(Rollback).is_err());
+        }
     }
 
     #[test]

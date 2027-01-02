@@ -36,9 +36,10 @@ mod loader;
 ))]
 pub use loader::offscreen::OffscreenVideo;
 pub use loader::{
-    CompatibilityReport, ControllerType, CoreLogLevel, CoreOption, CoreOptionCategory, Directories,
-    DiscStatus, FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession,
-    MemoryRegion, Pacing, Subsystem, SubsystemMemory, SubsystemRom,
+    Checkpoint, CheckpointKind, CompatibilityReport, ControllerType, CoreLogLevel, CoreOption,
+    CoreOptionCategory, Directories, DiscStatus, FastForwardOverride, HardwareApi, InputDescriptor,
+    LibretroCore, LibretroSession, MemoryRegion, Pacing, RamMapping, Subsystem, SubsystemMemory,
+    SubsystemRom,
 };
 #[cfg(all(target_os = "linux", feature = "gles"))]
 pub use loader::{GlesFences, GlesOutput};
@@ -65,6 +66,8 @@ pub enum CoreError {
     Controller { port: u32, device: u32 },
     #[error("invalid core option {key:?}: {reason}")]
     Option { key: String, reason: &'static str },
+    #[error("cheat code must be nonempty and NUL-free")]
+    InvalidCheatCode,
     #[error("disc control: {0}")]
     Disc(&'static str),
     #[error("content: {0}")]

@@ -1,8 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::rc::Rc;
 
-use retroflux_core::{AudioBuffer, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session, Step};
+use retroflux_libretro_sys as sys;
+
+use retroflux_core::{
+    AudioBuffer, AvInfo, Host, MAX_STATE_BYTES, PixelFormat, Rtc, SaveRam, SaveState, Session, Step,
+};
 use retroflux_libretro_sys::{
     RETRO_DEVICE_JOYPAD, RETRO_DEVICE_NONE, RETRO_MEMORY_RTC, RETRO_MEMORY_SAVE_RAM,
     RETRO_MEMORY_SYSTEM_RAM, RETRO_MEMORY_VIDEO_RAM,
@@ -16,6 +21,49 @@ use super::{CoreOption, CoreOptionCategory, LibretroCore, Subsystem, SubsystemMe
 use crate::content::Content;
 use crate::{CoreError, ReadSeek};
 
+/// Temporary state guarantees for context-aware cores. Never use for disk saves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum CheckpointKind {
+    /// May refer to resources of this exact load.
+    SameInstance = sys::RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE,
+    /// May be restored on another load of this mapped library.
+    SameBinary = sys::RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY,
+    /// Canonical peer snapshot for corrected-input replay, not ordinary rewind.
+    Rollback = sys::RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY,
+}
+
+/// An in-process snapshot, restored only through [`LibretroSession::restore_checkpoint`].
+/// Only rollback states permit byte comparisons. Local-only payloads can contain pointers.
+pub struct Checkpoint {
+    owner: Owner,
+    mode: CheckpointMode,
+    bytes: Vec<u8>,
+}
+
+impl Checkpoint {
+    /// Compare canonical peer snapshots including any export header and storage.
+    /// These bytes can include private saves. Do not log them or use as disk states.
+    pub fn rollback_bytes(&self) -> Option<&[u8]> {
+        matches!(self.owner, Owner::Rollback(_)).then_some(&self.bytes)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct CheckpointMode {
+    av: AvInfo,
+    format: PixelFormat,
+    rotation: u32,
+}
+
+enum Owner {
+    Instance(Rc<()>),
+    // The canonical cache key identifies the pinned mapping for the life of
+    // this process, even if the file is replaced (LibretroCore::open_reusable).
+    Binary(PathBuf),
+    Rollback(PathBuf),
+}
+
 /// Standard libretro memory blocks available for observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -26,7 +74,31 @@ pub enum MemoryRegion {
     Rtc = RETRO_MEMORY_RTC,
 }
 
+/// Identity of a full system/video RAM mapping for one load. Contains no
+/// dereferenceable pointer. Comparing two queries detects moved or resized RAM.
+pub struct RamMapping {
+    owner: Rc<()>,
+    region: MemoryRegion,
+    address: usize,
+    size: usize,
+}
+
+impl PartialEq for RamMapping {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.owner, &other.owner)
+            && self.region == other.region
+            && self.address == other.address
+            && self.size == other.size
+    }
+}
+
+impl Eq for RamMapping {}
+
 enum MemoryTransfer<'a> {
+    Mapped(
+        MemoryRegion,
+        &'a mut dyn FnMut(*mut u8, usize) -> Result<(), CoreError>,
+    ),
     Size,
     Snapshot(MemoryRegion, &'a mut Vec<u8>),
     Read(&'a mut [u8]),
@@ -45,6 +117,7 @@ pub struct Directories {
 /// but cannot forward teardown AV or input callbacks to a borrowed host.
 pub struct LibretroSession {
     core: LibretroCore,
+    instance: Rc<()>,
     env: Environment,
     content: Vec<Option<Content>>,
     subsystem: Option<usize>,
@@ -111,7 +184,10 @@ impl LibretroCore {
         options: BTreeMap<String, String>,
     ) -> Result<LibretroSession, CoreError> {
         let mut env = Environment::new(directories, options)?;
-        env.path = self.path.clone();
+        env.path = self
+            .path
+            .to_str()
+            .and_then(|s| std::ffi::CString::new(s).ok());
         #[cfg(vulkan_host)]
         {
             env.api = self.api;
@@ -123,6 +199,7 @@ impl LibretroCore {
         env.report = self.observer.map(|_| Default::default());
         let mut session = LibretroSession {
             core: self,
+            instance: Rc::new(()),
             env,
             content: Vec::new(),
             subsystem: None,
@@ -396,7 +473,7 @@ impl LibretroSession {
         }
     }
 
-    fn configure(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
+    fn query_av(&mut self, host: &mut Host<'_>) -> Result<retro_system_av_info, CoreError> {
         // The header explicitly permits leaving fields such as aspect ratio unset.
         let mut av = retro_system_av_info {
             geometry: retro_game_geometry {
@@ -415,6 +492,11 @@ impl LibretroSession {
             // SAFETY: Content loaded successfully and av is initialized and writable.
             unsafe { (self.core.exports.retro_get_system_av_info)(&mut av) }
         })?;
+        Ok(av)
+    }
+
+    fn configure(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
+        let av = self.query_av(host)?;
         self.check_shutdown()?;
         if !self.env.configure(host.av, av) {
             return Err(CoreError::InvalidAv);
@@ -559,6 +641,52 @@ impl LibretroSession {
         invoke(&mut self.env, Some(host), false, || {
             // SAFETY: Active session and port/device validated against core metadata.
             unsafe { (self.core.exports.retro_set_controller_port_device)(port, device) }
+        })?;
+        self.check_shutdown()?;
+        self.state = State::Active;
+        Ok(())
+    }
+
+    /// Forward an indexed core-native code between frames, without renumbering.
+    /// Empty or NUL-containing codes leave the session usable. The ABI returns
+    /// no status: success does not imply cheat support or code acceptance.
+    pub fn set_cheat(
+        &mut self,
+        host: &mut Host<'_>,
+        index: u32,
+        enabled: bool,
+        code: &str,
+    ) -> Result<(), CoreError> {
+        if self.state != State::Active {
+            return Err(CoreError::Ended);
+        }
+        if code.is_empty() {
+            return Err(CoreError::InvalidCheatCode);
+        }
+        let code = std::ffi::CString::new(code).map_err(|_| CoreError::InvalidCheatCode)?;
+        self.cheat_operation(host, |exports| {
+            // SAFETY: The loaded core borrows the immutable C string only for this call.
+            unsafe { (exports.retro_cheat_set)(index, enabled, code.as_ptr()) }
+        })
+    }
+
+    /// Request a cheat reset between frames, not a machine reset. As with
+    /// [`Self::set_cheat`], the core cannot report whether it acted on the request.
+    pub fn clear_cheats(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
+        self.cheat_operation(host, |exports| {
+            // SAFETY: The active session owns the initialized, loaded core.
+            unsafe { (exports.retro_cheat_reset)() }
+        })
+    }
+
+    fn cheat_operation(
+        &mut self,
+        host: &mut Host<'_>,
+        call: impl FnOnce(&sys::Exports),
+    ) -> Result<(), CoreError> {
+        self.begin_operation()?;
+        invoke(&mut self.env, Some(host), false, || {
+            call(&self.core.exports)
         })?;
         self.check_shutdown()?;
         self.state = State::Active;
@@ -786,6 +914,72 @@ impl LibretroSession {
         Ok(bytes)
     }
 
+    /// Require a nonconstant, zero-offset, explicit full-span descriptor
+    /// with the matching RAM flag and standard memory ID base address. This
+    /// checks aliasing, not address decoding or permission to modify memory.
+    pub fn ram_mapping(
+        &mut self,
+        host: &mut Host<'_>,
+        region: MemoryRegion,
+    ) -> Result<RamMapping, CoreError> {
+        let mut address = 0;
+        let size = self.transfer_memory(
+            host,
+            region as u32,
+            MemoryTransfer::Mapped(region, &mut |data, _| {
+                address = data.addr();
+                Ok(())
+            }),
+        )?;
+        Ok(RamMapping {
+            owner: self.instance.clone(),
+            region,
+            address,
+            size,
+        })
+    }
+
+    /// Write one byte through a freshly queried standard ID, never the descriptor pointer.
+    ///
+    /// # Safety
+    /// The caller must know that the core allows arbitrary frontend edits
+    /// to this standard RAM region between calls, including exclusive write
+    /// access to the returned bytes. The descriptor alone does not promise this.
+    pub unsafe fn write_mapped_byte(
+        &mut self,
+        host: &mut Host<'_>,
+        mapping: &RamMapping,
+        offset: usize,
+        value: u8,
+    ) -> Result<(), CoreError> {
+        let region = mapping.region;
+        if self.state != State::Active || !Rc::ptr_eq(&self.instance, &mapping.owner) {
+            return Err(CoreError::Memory(
+                region,
+                "mapping not from this active load",
+            ));
+        }
+        if offset >= mapping.size {
+            return Err(CoreError::Memory(region, "write outside mapped RAM"));
+        }
+        self.transfer_memory(
+            host,
+            region as u32,
+            MemoryTransfer::Mapped(region, &mut |data, size| {
+                if data.addr() != mapping.address || size != mapping.size {
+                    return Err(CoreError::Memory(
+                        region,
+                        "RAM mapping changed before write",
+                    ));
+                }
+                // SAFETY: Explicit caller guarantee, same region and checked index.
+                unsafe { data.add(offset).write(value) };
+                Ok(())
+            }),
+        )?;
+        Ok(())
+    }
+
     /// Reacquire the region for each transfer. Never retain pointers over
     /// another export, including a second memory query.
     fn transfer_memory(
@@ -813,6 +1007,9 @@ impl LibretroSession {
             }
         }
         transfer.check_size(size)?;
+        if size == 0 && matches!(transfer, MemoryTransfer::Mapped(..)) {
+            return Err(transfer.invalid("missing standard RAM"));
+        }
         if size != 0 {
             let data = invoke(&mut self.env, Some(host), false, || {
                 // SAFETY: Query the same region on the owner thread.
@@ -830,9 +1027,26 @@ impl LibretroSession {
                 }
                 return Err(transfer.invalid("nonempty region has a null pointer"));
             }
-            // SAFETY: The open contract guarantees initialized readable bytes
-            // until the next export. Only persistent regions support restoration.
-            unsafe { transfer.apply(data.cast(), size) };
+            if let MemoryTransfer::Mapped(region, access) = transfer {
+                let flag = match region {
+                    MemoryRegion::SystemRam => sys::RETRO_MEMDESC_SYSTEM_RAM,
+                    MemoryRegion::VideoRam => sys::RETRO_MEMDESC_VIDEO_RAM,
+                    _ => return Err(CoreError::Memory(region, "expected system or video RAM")),
+                };
+                if !self
+                    .env
+                    .ram_spans
+                    .iter()
+                    .any(|span| span.matches(data.addr(), size, flag))
+                {
+                    return Err(CoreError::Memory(region, "missing full RAM descriptor"));
+                }
+                access(data.cast(), size)?;
+            } else {
+                // SAFETY: The open contract guarantees initialized readable bytes
+                // until the next export. Only persistent regions support restoration.
+                unsafe { transfer.apply(data.cast(), size) };
+            }
         }
         self.state = state;
         Ok(size)
@@ -870,6 +1084,128 @@ impl LibretroSession {
         };
         self.state = state;
         Ok(supported)
+    }
+
+    fn checkpoint_mode(&self) -> CheckpointMode {
+        CheckpointMode {
+            av: Environment::av_info(self.env.av.expect("loaded AV")),
+            format: self.env.format,
+            rotation: self.env.rotation,
+        }
+    }
+
+    /// Request a complete, temporary snapshot from a context-aware export.
+    /// Like ordinary states, this requires support for persistent serialization;
+    /// additionally rejects INCOMPLETE and cores that ignore the context query.
+    /// The caller must keep content, options, firmware and AV mode matched.
+    pub fn capture_checkpoint(
+        &mut self,
+        host: &mut Host<'_>,
+        kind: CheckpointKind,
+    ) -> Result<Checkpoint, CoreError> {
+        let owner = match kind {
+            CheckpointKind::SameInstance => Owner::Instance(self.instance.clone()),
+            CheckpointKind::SameBinary => Owner::Binary(self.core.path.clone()),
+            CheckpointKind::Rollback => Owner::Rollback(self.core.path.clone()),
+        };
+        let mode = self.checkpoint_mode();
+        let bytes = self.checkpoint_call(kind, mode, |session| session.capture_state(host))?;
+        Ok(Checkpoint { owner, mode, bytes })
+    }
+
+    /// Restore the machine **and** its checkpointed persistence. A failed
+    /// restore may have mutated the core; do not publish storage after failure.
+    pub fn restore_checkpoint(
+        &mut self,
+        host: &mut Host<'_>,
+        checkpoint: &Checkpoint,
+    ) -> Result<(), CoreError> {
+        let kind = match &checkpoint.owner {
+            Owner::Instance(id) if Rc::ptr_eq(id, &self.instance) => CheckpointKind::SameInstance,
+            Owner::Binary(path) if *path == self.core.path => CheckpointKind::SameBinary,
+            Owner::Rollback(path) if *path == self.core.path => CheckpointKind::Rollback,
+            _ => {
+                return Err(CoreError::SaveState(
+                    "checkpoint belongs to another load or library",
+                ));
+            }
+        };
+        self.checkpoint_call(kind, checkpoint.mode, |session| {
+            session.restore_state(host, &checkpoint.bytes)
+        })
+    }
+
+    fn checkpoint_call<T>(
+        &mut self,
+        kind: CheckpointKind,
+        mode: CheckpointMode,
+        call: impl FnOnce(&mut Self) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        self.env.quirks.check_checkpoint(kind)?;
+        if self.checkpoint_mode() != mode {
+            return Err(CoreError::SaveState(
+                "incompatible checkpoint AV mode before transfer",
+            ));
+        }
+        self.env.state_context = kind as sys::retro_savestate_context;
+        let result = call(self);
+        self.env.state_context = sys::RETRO_SAVESTATE_CONTEXT_NORMAL;
+        let value = result?;
+        self.env.quirks.check_checkpoint(kind)?;
+        if self.checkpoint_mode() != mode {
+            return Err(CoreError::SaveState(
+                "incompatible checkpoint AV mode after transfer",
+            ));
+        }
+        Ok(value)
+    }
+
+    // Only the codec itself counts. In particular, retro_get_system_av_info
+    // after a restore must neither see nor satisfy the checkpoint context.
+    fn finish_transfer(&mut self) -> Result<(), CoreError> {
+        let context = std::mem::replace(
+            &mut self.env.state_context,
+            sys::RETRO_SAVESTATE_CONTEXT_NORMAL,
+        );
+        if context != sys::RETRO_SAVESTATE_CONTEXT_NORMAL && !self.env.context_queried {
+            return Err(CoreError::SaveState(
+                "core did not query the savestate context",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Run one disposable frame. Still forwards output: use scratch sinks and
+    /// restore a checkpoint before resuming or persisting. The phase is a hint,
+    /// not isolation from external side effects of a third-party core.
+    pub fn step_speculative(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
+        self.step_with_phase(host, sys::RETRO_EXECUTION_PHASE_SPECULATIVE, false)
+    }
+
+    /// Re-execute one previously retained frame after a rollback restore,
+    /// with corrected inputs. This replaces that frame; it is not speculative.
+    pub fn step_replay(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
+        self.step_with_phase(host, sys::RETRO_EXECUTION_PHASE_REPLAY, false)
+    }
+
+    /// Replay one correction requesting neither audio nor video. The mask is
+    /// advisory: use disposable sinks for cores that submit output anyway.
+    pub fn step_replay_muted(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
+        self.step_with_phase(host, sys::RETRO_EXECUTION_PHASE_REPLAY, true)
+    }
+
+    fn step_with_phase(
+        &mut self,
+        host: &mut Host<'_>,
+        phase: sys::retro_execution_phase,
+        muted: bool,
+    ) -> Result<Step, CoreError> {
+        self.env.phase = phase;
+        self.env.replay_muted = muted;
+        let result = self.step(host);
+        self.env.replay_muted = false;
+        self.env.phase = sys::RETRO_EXECUTION_PHASE_RETAINED;
+        result
     }
 
     fn invalidate_video(&mut self) -> Result<(), CoreError> {
@@ -1084,7 +1420,9 @@ impl Session for LibretroSession {
 impl MemoryTransfer<'_> {
     fn invalid(&self, reason: &'static str) -> CoreError {
         match self {
-            MemoryTransfer::Snapshot(region, _) => CoreError::Memory(*region, reason),
+            MemoryTransfer::Mapped(region, _) | MemoryTransfer::Snapshot(region, _) => {
+                CoreError::Memory(*region, reason)
+            }
             _ => CoreError::SaveRam(reason),
         }
     }
@@ -1109,6 +1447,7 @@ impl MemoryTransfer<'_> {
     /// for restores, and disjoint from any matching-length transfer buffer.
     unsafe fn apply(self, data: *mut u8, size: usize) {
         match self {
+            Self::Mapped(..) => unreachable!("handled with the current map"),
             Self::Size => {}
             Self::Restore(bytes) => {
                 // SAFETY: Only restores require exclusive writable core memory.
@@ -1202,6 +1541,7 @@ impl LibretroSession {
     fn serialize(&mut self, host: &mut Host<'_>, state: State) -> Result<Vec<u8>, CoreError> {
         let size = self.state_size(host, state)?;
         let mut bytes = vec![0; size];
+        self.env.context_queried = false;
         let saved = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: The initialized output spans exactly the freshly queried size
             // and is exclusively writable for this synchronous call.
@@ -1210,8 +1550,23 @@ impl LibretroSession {
         if !saved {
             return Err(self.env.quirks.unavailable("retro_serialize failed"));
         }
+        let checkpoint = self.env.state_context != sys::RETRO_SAVESTATE_CONTEXT_NORMAL;
+        self.finish_transfer()?;
         if state == State::Active {
             self.check_shutdown()?;
+        }
+        if checkpoint {
+            // A serializer can change what it reports without notifying the
+            // host. Check against the negotiated mode, without renegotiating it.
+            let reported = self.query_av(host)?;
+            if state == State::Active {
+                self.check_shutdown()?;
+            }
+            if Environment::av_info(reported) != self.checkpoint_mode().av {
+                return Err(CoreError::SaveState(
+                    "incompatible checkpoint AV mode after capture",
+                ));
+            }
         }
         self.env.quirks.check_persistent()?;
         Ok(bytes)
@@ -1223,6 +1578,7 @@ impl LibretroSession {
         // read from another session. Pass the bounded payload unchanged.
         self.state_size(host, State::Active)?;
         self.invalidate_video()?;
+        self.env.context_queried = false;
         let restored = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: Input remains readable for the call. Pass its actual length,
             // not the current capture size. The core validates the saved format.
@@ -1235,6 +1591,7 @@ impl LibretroSession {
         }
         self.check_shutdown()?;
         self.env.quirks.check_persistent()?;
+        self.finish_transfer()?;
         self.configure(host)
     }
 }

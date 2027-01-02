@@ -66,7 +66,17 @@ impl Emulator for Clock {
             Step::Continue
         })
     }
+    fn checkpoints_available(&self) -> bool {
+        !BLENDING.get()
+    }
+    fn rollback_available(&self) -> bool {
+        !REAL_TIME.get()
+    }
     fn serialize(&self, dst: &mut [u8]) -> Result<(), CoreError> {
+        if FAIL_CAPTURE.replace(false) {
+            dst[0] = self.0 as u8;
+            return Err("partial write".into());
+        }
         retroflux_state::encode(&self.0, dst)?;
         Ok(())
     }
@@ -92,6 +102,9 @@ thread_local! {
     static LEVEL: Cell<u32> = const { Cell::new(0) };
     static QUIRKS: Cell<u64> = const { Cell::new(0) };
     static CLIENT_QUERIES: Cell<u32> = const { Cell::new(0) };
+    static REAL_TIME: Cell<bool> = const { Cell::new(false) };
+    static BLENDING: Cell<bool> = const { Cell::new(false) };
+    static FAIL_CAPTURE: Cell<bool> = const { Cell::new(false) };
     static WRONG_FORMAT: Cell<bool> = const { Cell::new(false) };
     static STOP: Cell<bool> = const { Cell::new(false) };
     static SHUTDOWN: Cell<bool> = const { Cell::new(false) };
@@ -204,6 +217,9 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
         retro_set_video_refresh(Some(video));
         retro_set_audio_sample(Some(sample));
         retro_init();
+        // The initial configuration forbids checkpoints. A later option
+        // change must not require a larger buffer or a different envelope.
+        BLENDING.set(true);
         assert!(retro_load_game(ptr::null()));
         assert_eq!(LEVEL.get(), 3);
         let contexts = [
@@ -212,12 +228,27 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
             sys::RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY,
             sys::RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY,
         ];
+        let ordinary = capture();
+        for context in &contexts[1..] {
+            CONTEXT.set(*context);
+            let mut buffer = ordinary.clone();
+            assert!(!retro_serialize(buffer.as_mut_ptr().cast(), buffer.len()));
+        }
+        BLENDING.set(false);
         let states = contexts.map(|context| {
             CONTEXT.set(context);
             capture()
         });
         CONTEXT.set(contexts[0]);
         let disk = &states[0];
+        assert_eq!(disk, &ordinary);
+        BLENDING.set(true);
+        for (context, state) in contexts[1..].iter().zip(&states[1..]) {
+            CONTEXT.set(*context);
+            assert!(!retro_unserialize(state.as_ptr().cast(), state.len()));
+        }
+        BLENDING.set(false);
+        CONTEXT.set(contexts[0]);
         assert_eq!(QUIRKS.get(), 0);
         // Big-endian v1 layout, rollback tag, then the native checkpoint verbatim.
         assert_eq!(
@@ -227,6 +258,42 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
         assert_eq!(&states[3][22..], original);
         assert!(states.iter().all(|bytes| bytes.len() == disk.len()));
         retro_run();
+        let reject_failed_capture = |buffer: &[u8]| {
+            CONTEXT.set(contexts[0]);
+            assert!(!retro_unserialize(
+                buffer.as_ptr().cast(),
+                Clock::STATE_BYTES
+            ));
+            for dest in contexts {
+                CONTEXT.set(dest);
+                assert!(!retro_unserialize(buffer.as_ptr().cast(), buffer.len()));
+            }
+            CONTEXT.set(contexts[3]);
+            assert_eq!(payload(&capture()), [0x35, 0x12, 0x35, 1]);
+        };
+        // Reusing a valid buffer must not turn a partial write into a new state.
+        for (context, mut buffer) in contexts.into_iter().zip(states.clone()) {
+            CONTEXT.set(context);
+            FAIL_CAPTURE.set(true);
+            assert!(!retro_serialize(buffer.as_mut_ptr().cast(), buffer.len()));
+            assert!(!FAIL_CAPTURE.get());
+            reject_failed_capture(&buffer);
+        }
+        // The ABI capacity is fixed even when the live clock mode blocks rollback.
+        REAL_TIME.set(true);
+        CONTEXT.set(contexts[3]);
+        let checkpoint = &states[3];
+        let mut buffer = checkpoint.clone();
+        assert_eq!(retro_serialize_size(), checkpoint.len());
+        assert!(!retro_serialize(buffer.as_mut_ptr().cast(), buffer.len()));
+        assert!(!retro_unserialize(
+            checkpoint.as_ptr().cast(),
+            checkpoint.len()
+        ));
+        CONTEXT.set(contexts[0]);
+        assert_eq!(payload(&capture()), [0x35, 0x12, 0, 0]);
+        REAL_TIME.set(false);
+        reject_failed_capture(&buffer);
         for (source, snapshot) in contexts.iter().zip(&states) {
             for dest in contexts {
                 if dest != *source {

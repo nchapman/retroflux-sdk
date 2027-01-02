@@ -1,6 +1,6 @@
 //! Generated ROM-only cartridge; no game, boot ROM or private assets needed.
 use retroflux_gb::{GameBoy, Model, ModelPreference};
-use retroflux_sdk::{Emulator, InspectMemory, Location, LogicalAddress, MemoryRegion};
+use retroflux_sdk::{Emulator, InspectMemory, LiveMemory, Location, LogicalAddress, MemoryRegion};
 
 const WRAM: MemoryRegion = MemoryRegion {
     name: "system",
@@ -9,7 +9,7 @@ const WRAM: MemoryRegion = MemoryRegion {
 
 // Only for a CGB with the full physical WRAM view. No mapper guesses or
 // attempts to identify banks by comparing byte values.
-struct CgbWram<'a>(&'a GameBoy);
+struct CgbWram<'a>(&'a GameBoy, Option<&'a LiveMemory>);
 
 impl InspectMemory for CgbWram<'_> {
     fn regions(&self) -> &[MemoryRegion] {
@@ -33,10 +33,11 @@ impl InspectMemory for CgbWram<'_> {
         if location.region != WRAM.name {
             return None;
         }
-        self.0
-            .system_ram()
-            .get(usize::try_from(location.offset).ok()?)
-            .copied()
+        let index = usize::try_from(location.offset).ok()?;
+        match self.1 {
+            Some(ram) => ram.cells().get(index).map(std::cell::Cell::get),
+            None => self.0.system_ram().get(index).copied(),
+        }
     }
 }
 
@@ -53,11 +54,11 @@ fn snapshot(gb: &GameBoy) -> Vec<u8> {
     bytes
 }
 
-fn check(gb: &GameBoy, bank: u64, value: u8) {
+fn check(gb: &GameBoy, ram: Option<&LiveMemory>, bank: u64, value: u8) {
     let base = bank * 0x1000;
     let offset = base + 0x123;
     let before = snapshot(gb);
-    let view = CgbWram(gb);
+    let view = CgbWram(gb, ram);
     assert_eq!(view.regions(), &[WRAM]);
     for address in [0xd123, 0xf123] {
         assert_eq!(view.resolve(cpu(address)), WRAM.location(offset));
@@ -112,12 +113,18 @@ fn main() {
     rom[0x100..0x100 + code.len()].copy_from_slice(&code);
     let mut gb = GameBoy::new(&rom, ModelPreference::Auto).unwrap();
     assert_eq!(gb.model(), Model::Cgb);
-    assert_eq!(gb.system_ram().len() as u64, WRAM.len);
+    // Retain the allocation across both bank selections. Older ports
+    // expose only the legacy physical slice; borrow it per peek instead.
+    let ram = gb.memory_layout().system;
+    let size = ram
+        .as_ref()
+        .map_or_else(|| gb.system_ram().len(), |ram| ram.cells().len());
+    assert_eq!(size as u64, WRAM.len);
     for _ in 0..4 {
         gb.run_cycles(1); // one complete instruction per call
     }
-    check(&gb, 1, 0x51);
+    check(&gb, ram.as_ref(), 1, 0x51);
     gb.run_cycles(100);
     assert!(gb.cpu().halted);
-    check(&gb, 3, 0x73);
+    check(&gb, ram.as_ref(), 3, 0x73);
 }

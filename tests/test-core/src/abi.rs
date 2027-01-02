@@ -41,6 +41,7 @@ pub const SET_AUDIO_BUFFER_STATUS_CALLBACK: u32 = 62;
 pub const SET_CORE_OPTIONS_V2: u32 = 67;
 pub const SET_VARIABLE: u32 = 70;
 pub const GET_THROTTLE_STATE: u32 = 71 | EXPERIMENTAL;
+pub const GET_SAVESTATE_CONTEXT: u32 = 72 | EXPERIMENTAL;
 pub const GET_TARGET_SAMPLE_RATE: u32 = 81 | EXPERIMENTAL;
 pub const GET_EXECUTION_PHASE: u32 = 106 | EXPERIMENTAL;
 pub const CORE_VARIABLE_SIZE: u64 = 1 << 2;
@@ -184,10 +185,6 @@ pub struct AvInfo {
 extern "C" fn retro_api_version() -> u32 {
     1
 }
-#[unsafe(no_mangle)]
-extern "C" fn retro_cheat_reset() {}
-#[unsafe(no_mangle)]
-extern "C" fn retro_cheat_set(_: u32, _: bool, _: *const c_char) {}
 #[unsafe(no_mangle)]
 extern "C" fn retro_get_region() -> u32 {
     0

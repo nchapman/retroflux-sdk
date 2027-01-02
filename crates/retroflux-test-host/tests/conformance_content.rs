@@ -187,6 +187,7 @@ fn file_loads_reopen_with_options_firmware_and_component_saves() -> Result<(), C
         checks.cold()?;
         checks.reset(1, Reset::KeepPersistence)?;
         checks.restore(1)?;
+        checks.runahead(1, &[Frame::default()])?;
         checks.rejects_corruption(1, |bytes| bytes[0] = 0)?;
     }
     link.restore_with_newer_persistence(1, 3)?;
