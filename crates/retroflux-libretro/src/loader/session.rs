@@ -647,6 +647,52 @@ impl LibretroSession {
         Ok(())
     }
 
+    /// Forward an indexed core-native code between frames, without renumbering.
+    /// Empty or NUL-containing codes leave the session usable. The ABI returns
+    /// no status: success does not imply cheat support or code acceptance.
+    pub fn set_cheat(
+        &mut self,
+        host: &mut Host<'_>,
+        index: u32,
+        enabled: bool,
+        code: &str,
+    ) -> Result<(), CoreError> {
+        if self.state != State::Active {
+            return Err(CoreError::Ended);
+        }
+        if code.is_empty() {
+            return Err(CoreError::InvalidCheatCode);
+        }
+        let code = std::ffi::CString::new(code).map_err(|_| CoreError::InvalidCheatCode)?;
+        self.cheat_operation(host, |exports| {
+            // SAFETY: The loaded core borrows the immutable C string only for this call.
+            unsafe { (exports.retro_cheat_set)(index, enabled, code.as_ptr()) }
+        })
+    }
+
+    /// Request a cheat reset between frames, not a machine reset. As with
+    /// [`Self::set_cheat`], the core cannot report whether it acted on the request.
+    pub fn clear_cheats(&mut self, host: &mut Host<'_>) -> Result<(), CoreError> {
+        self.cheat_operation(host, |exports| {
+            // SAFETY: The active session owns the initialized, loaded core.
+            unsafe { (exports.retro_cheat_reset)() }
+        })
+    }
+
+    fn cheat_operation(
+        &mut self,
+        host: &mut Host<'_>,
+        call: impl FnOnce(&sys::Exports),
+    ) -> Result<(), CoreError> {
+        self.begin_operation()?;
+        invoke(&mut self.env, Some(host), false, || {
+            call(&self.core.exports)
+        })?;
+        self.check_shutdown()?;
+        self.state = State::Active;
+        Ok(())
+    }
+
     /// Check explicit choices against the definitions registered for this content.
     pub fn validate_options(&self, requested: &BTreeMap<String, String>) -> Result<(), String> {
         for (key, value) in requested {

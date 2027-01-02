@@ -116,6 +116,13 @@ impl Core {
         self.environment.unwrap()(command, ptr::from_mut(data).cast())
     }
 
+    fn check_cheat_route(&self, event: &str) {
+        let mut users = 0u32;
+        assert!(self.request(GET_INPUT_MAX_USERS, &mut users));
+        assert_eq!(users, 3);
+        self.check_option(Some(event));
+    }
+
     fn check_off_thread(&self) {
         let env = self.environment.unwrap();
         let accepted =
@@ -703,6 +710,32 @@ extern "C" fn retro_run() {
             }
         }
         core.frame += 1;
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_cheat_set(index: u32, enabled: bool, code: *const c_char) {
+    with_core(|core| {
+        if core.scenario.starts_with("cheats-") {
+            // SAFETY: The frontend lends a C string for the duration of this call.
+            let code = unsafe { CStr::from_ptr(code) }.to_str().unwrap();
+            core.check_cheat_route(&format!("cheat {index} {enabled} [{code}]"));
+            if core.scenario == "cheats-failure" && code == "end" {
+                core.check_off_thread();
+            }
+        }
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn retro_cheat_reset() {
+    with_core(|core| {
+        if core.scenario.starts_with("cheats-") {
+            core.check_cheat_route("cheat clear");
+            if core.scenario == "cheats-shutdown" {
+                core.shutdown();
+            }
+        }
     });
 }
 

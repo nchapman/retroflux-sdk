@@ -28,7 +28,9 @@ impl Core {
     pub(super) fn testing_options(&self) -> bool {
         matches!(
             self.scenario.as_str(),
-            "diff"
+            "cheats-shutdown"
+                | "cheats-failure"
+                | "diff"
                 | "diff-channels"
                 | "four-pads"
                 | "diff-null"

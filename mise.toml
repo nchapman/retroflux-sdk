@@ -18,6 +18,14 @@ run = [
     "python3 -B tools/check_docs.py",
 ]
 
+[tasks."state:netplay"]
+description = "Verify corrections and state checksums with an audited loopback-only RetroArch build"
+run = "python3 -B -m tools.frontend.netplay"
+
+[tasks."state:frontend"]
+description = "Exercise trusted libretro exports in an isolated RetroArch nightly (macOS)"
+run = "python3 -B -m tools.frontend"
+
 [tasks."state:check"]
 description = "Exchange public checkpoints between native and wasm32 peers from two trusted ports"
 run = "python3 -B tools/rollback/check.py"
@@ -146,6 +154,7 @@ run = [
     { task = "docs:check" },
     "python3 -B tools/test_native_bench.py",
     "python3 -B -m unittest tools.rollback.test_check tools.rollback.test_state_bench",
+    "python3 -B -m unittest tools.frontend.test_pilots tools.frontend.test_latency tools.frontend.test_netplay",
     "rustfmt --edition 2024 --check tools/rollback/*.rs tools/gb-inspect/main.rs",
     "python3 -B -m unittest discover -s tools/native -t .",
     { task = "dsp:check" },

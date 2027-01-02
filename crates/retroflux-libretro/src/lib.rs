@@ -66,6 +66,8 @@ pub enum CoreError {
     Controller { port: u32, device: u32 },
     #[error("invalid core option {key:?}: {reason}")]
     Option { key: String, reason: &'static str },
+    #[error("cheat code must be nonempty and NUL-free")]
+    InvalidCheatCode,
     #[error("disc control: {0}")]
     Disc(&'static str),
     #[error("content: {0}")]

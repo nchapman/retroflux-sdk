@@ -76,9 +76,9 @@ This is a different build from the decoder probe above.
   the counter at both points. `REWIND_SECONDS 1` reported 60 frames and
   restored the first reading. Replaying 60 frames matched the second. Compare
   deltas, not absolute startup counts. All six processes exited zero on `QUIT`.
-- **Not tested:** Cheat handling, runahead, preemptive frames, netplay,
-  graphics presentation and audio playback. Counter matches are not proof of
-  full-state or audiovisual parity.
+- **Scope:** These initial runs did not test cheats or latency reduction.
+  See the follow-up below. Counter matches are not proof of full-state or
+  audiovisual parity.
 
 The generated cartridges used the mailbox loops above plus a one-byte
 interrupt counter (NES NMI at `$13`, GB VBlank at `$C103`). Their SHA-256s:
@@ -91,48 +91,120 @@ c275201da0475ff2cc40601cd96c73dc184a03984ce67a1a6a51667e2d333938  probe.gb
 
 ## Full frontend protocol
 
-On macOS, copy the signed app to a disposable directory, put `portable.txt`
-next to `RetroArch.app` and invoke `RetroArch.app/Contents/MacOS/RetroArch`.
-Cocoa can open a window even with null drivers. The runs above blocked IP
-networking and access to the user's home. The null joypad driver fell back
-to SDL2; these diagnostics don't consume controller input.
+Use macOS, Python 3.11+, a C compiler, the trusted nightly above and trusted
+release exports. Set `app` to the path of the mounted or extracted
+`RetroArch.app`. The stable build with the same version number lacks required
+[stdin commands](https://github.com/libretro/RetroArch/blob/826f279e7aed41dce7687637e26ad0faf7920251/command.h#L1343-L1384).
 
-Use a new temporary working directory, HOME and XDG roots per launch, a clean
-environment, and explicitly isolated save, state, system and cheat directories.
-Use a generated diagnostic, the platform's matching library and a dedicated
-`-c` configuration. Disable configuration writes, networking, achievements
-and user overrides. Choose null video, audio, input and joypad drivers, enable
-`stdin_cmd_enable`, disable pause on focus loss and don't combine plain stdin
-with `--mcp-stdio`. Start with `retroarch -v -c ... -L ... ...`, keep stderr
-separate, bound replies and runtime, and require clean exit after `QUIT`.
-Set `quit_press_twice = "false"`. On this nightly, verbose logs also appear
-on stdout. Parse complete expected replies, not just lines: successful slot
-and rewind replies arrived without a trailing newline.
-See [the command table](https://github.com/libretro/RetroArch/blob/826f279e7aed41dce7687637e26ad0faf7920251/command.h#L1343-L1384).
+```sh
+nes=../retroflux-nes/target/release/libretroflux_nes_libretro.dylib
+gb=../retroflux-gb/target/release/libretroflux_gb_libretro.dylib
+mise run state:frontend -- --app "$app" pilots --nes "$nes" --gb "$gb"
+```
 
-- **RAM:** use the mailbox programs in the C probe. `RUN_FRAMES 5`, then
-  `GET_MEMORY_MAP` followed by `GET_STATUS` to delimit the multiline reply.
-  Reject fallback space `core`. For GB, `WRITE_CORE_MEMORY C101 5A`,
-  `RUN_FRAMES 2`, `READ_CORE_MEMORY C101 2` must yield `5A 5A`. Use address
-  `11` for NES. Repeat with a different byte after restore. A frontend cheat
-  is a separate test: force the mailbox through the system RAM search handler,
-  confirm the CPU copy and confirm that disabling the cheat releases it.
-- **States and rewind:** use a per-frame counter, not a static mailbox.
-  Await `SAVE_STATE_SLOT 1` and the real state file, advance 30 steps,
-  `LOAD_STATE_SLOT 1`, then check the original and replayed counters. In a
-  separate process enable rewind at granularity one, `RUN_FRAMES 180` and
-  `REWIND_SECONDS 1`. Require positive rewound frames, the corresponding
-  earlier counter and matching forward replay.
-- **Latency:** compare identical retained inputs with runahead off and on,
-  separately for one and two instances and for preemptive frames. Require a
-  trace of actual extra execution and restoration. Matching RAM and an enabled
-  setting alone also occur on fallback.
-- **Netplay:** only in a separately authorized, loopback-isolated test. Use
-  two isolated processes, identical builds, options and content, emulated
-  clocks and no public announcement, relay, NAT traversal or cheats. Require
-  join, inputs from both sides, observed correction, matching nonzero checksums
-  and no unexplained resyncs. [A mismatch can disable checking](https://github.com/libretro/RetroArch/blob/826f279e7aed41dce7687637e26ad0faf7920251/network/netplay/netplay_frontend.c#L3915-L3966);
-  absence of warning messages isn't proof.
+Omit one core or repeat `--case` to narrow a run. Expect 15 JSON lines for
+the full matrix, each with executable, core and content SHA-256. Require a
+zero exit, not just a partial report. The [runner](../tools/frontend/session.py)
+checks the app signature at the command entry point, copies the bundle and
+library into a fresh portable installation for each launch, and isolates
+HOME, XDG roots, options, saves and system files. It blocks IP connections,
+binds and reads under the user's home. Use only generated diagnostics and
+trusted native code. A window can open and the null joypad driver can fall
+back to SDL2. This does not test display or audio hardware.
 
-Record the exact builds, content digest, options and evidence for each check.
-Don't raise `.info` support on the strength of a helper or Lab result alone.
+The [checks](../tools/frontend/checks.py) pause with `RUN_FRAMES`, delimit the
+multiline memory map with `GET_STATUS`, require a nonempty slot file and
+accept successful slot and rewind replies without a final newline. The
+nightly ran the following cases on NES `9468b2f` and GB `3b75347` (both DMG
+and CGB), without installing any core info files. All 15 passed.
+
+| Case | Evidence per guest |
+| --- | --- |
+| `states` | Exact map, mailbox, mirror, video edits, slot restore and 30-frame counter replay as above |
+| `rewind` | 60 frames back and forward with matching counters |
+| `frontend-cheat` | One-byte RetroArch RAM write at physical offset 17 (NES) or 257 (GB) |
+| `core-cheat` | Emulator code `0011:5A` (NES) or `015A01C1` (GB) |
+| `latency` | Baseline, single and secondary runahead, then preemptive frames |
+
+For each cheat, a separate generated `.cht` starts enabled. Write `A5`,
+toggle off and write `42`, then toggle back on and write `24`. Both the
+mailbox and its guest CPU copy must read `5A`, `42`, `5A`, including via
+the mirror. [RetroArch's RAM handler](https://github.com/libretro/RetroArch/blob/26292d0e942e860a358bbf426378f5517cfe723d/cheat_manager.c#L2434-L2479)
+is independent of [code forwarding](https://github.com/libretro/RetroArch/blob/26292d0e942e860a358bbf426378f5517cfe723d/cheat_manager.c#L97-L121).
+These runs don't test Game Genie, code databases or search UI.
+
+For latency only, the stock app loads a [forwarding tracer](../tools/frontend/trace.c)
+that records phase, input mask, checkpoint context, code and RAM identity
+and the guest counter. [Compare six retained steps](../tools/frontend/latency.py)
+with A pressed then released and GB frame mixing off. Each advanced the
+retained counter by one. Both two-frame [runahead modes](https://github.com/libretro/RetroArch/blob/26292d0e942e860a358bbf426378f5517cfe723d/runahead.c#L2365-L2470)
+produced 12 speculative steps and six save/restore pairs in the measured
+runs. The secondary restored into **different** code and RAM. Two-frame
+[preemption](https://github.com/libretro/RetroArch/blob/26292d0e942e860a358bbf426378f5517cfe723d/runahead.c#L2922-L3012)
+restored twice and replayed four frames. A silent fallback fails. This
+verifies scheduling and state transfers, not end-to-end latency.
+
+## Additional exports
+
+Built locked release exports against published SDK `d8d51d9`. These are
+**not** pilot-level checks. A smoke run checks the expected core and title,
+runs ten frames, saves slot 1, runs ten more, reloads, advances two frames
+and checks status again. It does not verify guest state equality.
+
+| Port | Source | Diagnostic and nightly result |
+| --- | --- | --- |
+| GBA | `9d2dc2d` | `tools/mkrom.py tests/probes/conformance.s` output, smoke passed |
+| SNES | `87b7a90` | `conformance` example, smoke passed |
+| PICO-8 | `d683849` | `conformance` example PNG, smoke passed |
+| Mega Drive | `5c5c452` | Generated Genesis program from `examples/bench.rs`, smoke passed |
+| Dreamcast | `d211869` | Built-in no-content fixture, smoke passed |
+| Neo Geo | `eea52bc` | Built-in no-content MVS self-test, smoke passed; no game BIOS |
+| PlayStation | `5fa21a0` | Negative test only: blank sectors, required `scph5501.bin` missing, content load rejected and exit 1. No boot or state test |
+
+```sh
+mise run state:frontend -- --app "$app" smoke gba --core "$gba" --diagnostic "$probe"
+mise run state:frontend -- --app "$app" smoke ng --core "$ng"
+mise run state:frontend -- --app "$app" psx-missing-bios --core "$psx"
+```
+
+Supply a generated `.gba`, `.sfc`, `.p8.png` or `.md` for `gba`, `snes`,
+`p8` or `md` respectively. Omit it for `dc` and `ng`. The PSX command
+expects the exact missing-firmware diagnostic, not an arbitrary failure.
+
+## Loopback rollback
+
+**Separate, opt-in diagnostic build, not the signed nightly.** Never use
+the stock server here: [its host socket](https://github.com/libretro/RetroArch/blob/26292d0e942e860a358bbf426378f5517cfe723d/network/netplay/netplay_frontend.c#L7839-L7906)
+can bind wildcard addresses even with a localhost client. A macOS sandbox
+port rule alone did not prevent this. The [task](../tools/frontend/netplay.py)
+requires the exact audited arm64 binary and a separate sandbox per peer.
+It is not run by `check`, which tests the evidence parser offline.
+
+```sh
+mise run state:netplay -- --diagnostic "$diagnostic" --nes "$nes" --gb "$gb"
+```
+
+The local external build kit is a prerequisite, not part of this repository.
+It uses RetroArch `26292d0e942e860a358bbf426378f5517cfe723d` without the
+Cocoa UI, discovery, relay, announcement, NAT traversal or UDP commands.
+The diagnostic restricts address resolution and TCP bind, listen and connect
+to IPv4 `127.0.0.1`. It records [actual CRC comparisons](https://github.com/libretro/RetroArch/blob/26292d0e942e860a358bbf426378f5517cfe723d/network/netplay/netplay_frontend.c#L3915-L3966)
+and [restore and replay events](https://github.com/libretro/RetroArch/blob/26292d0e942e860a358bbf426378f5517cfe723d/network/netplay/netplay_frontend.c#L4696-L4775)
+at teardown. Treat a different build as unqualified pending a new source,
+object-import and isolation audit. Do not substitute a stock executable.
+
+```text
+de685e873a84e8efa9731a28c1812d53a1f08e7dda5c83a53ab15bed4457cfba  source.patch
+a93c7af213027f803c5fd5e0056c0018c1c4f11d35296fb09365087070866676  retroarch
+```
+
+Use identical cores and generated controller diagnostics, no cheats, GB
+emulated RTC and no frame mixing. Both peers read all eight expected input
+transitions: separate A buttons on two NES ports, or A and B on a shared GB
+port (not link cable emulation). With checks every five frames, each guest
+had one initial client state transfer, four corrections covering eight
+replayed frames, 49 matching nonzero checksums and no reported mismatches
+or additional sync loads. Counts can vary with scheduling. Require actual
+correction and at least three distinct checked frames after the last one.
+These local results do not qualify Internet play or change the published
+`.info` rating of `basic`.

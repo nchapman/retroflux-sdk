@@ -186,10 +186,6 @@ extern "C" fn retro_api_version() -> u32 {
     1
 }
 #[unsafe(no_mangle)]
-extern "C" fn retro_cheat_reset() {}
-#[unsafe(no_mangle)]
-extern "C" fn retro_cheat_set(_: u32, _: bool, _: *const c_char) {}
-#[unsafe(no_mangle)]
 extern "C" fn retro_get_region() -> u32 {
     0
 }
