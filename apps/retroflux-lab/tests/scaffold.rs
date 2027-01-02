@@ -77,7 +77,7 @@ fn creates_an_independent_project_without_running_tools() {
     assert!(read("libretro/Cargo.toml").contains("name = \"test-port2-libretro\""));
     let cargo: toml::Table = toml::from_str(&manifest).unwrap();
     let git = "https://github.com/nchapman/retroflux-sdk.git";
-    let rev = "89f5a67b81629aa1133f30fd260a24df1c7f2566";
+    let rev = "065d6457c93a141e8b6245dc41413fd97d7efe5b";
     for name in [
         "retroflux-core",
         "retroflux-state",
