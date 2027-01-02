@@ -32,6 +32,7 @@ struct Core {
     save: *const c_char,
     frame: u32,
     firmware_color: u16,
+    cheat: bool,
     persistent: *const u8,
 }
 
@@ -55,6 +56,7 @@ thread_local! {
         }
         ram
     };
+    static CHEAT_RAM: Cell<u8> = const { Cell::new(0) };
     static RTC: [Cell<u8>; 2] = const { [Cell::new(42), Cell::new(254)] };
     static CORE: RefCell<Core> = RefCell::new(Core {
         scenario: scenario(),
@@ -397,6 +399,9 @@ extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
 extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
     // Cell permits frontend writes between calls without borrowing Core.
     with_core(|core| match id {
+        RETRO_MEMORY_SYSTEM_RAM if core.scenario.starts_with("state-context-checkpoints-cheat") => {
+            CHEAT_RAM.with(|ram| ram.as_ptr().cast())
+        }
         RETRO_MEMORY_SYSTEM_RAM | RETRO_MEMORY_VIDEO_RAM
             if core.scenario.starts_with("state-live") =>
         {
@@ -441,6 +446,9 @@ extern "C" fn retro_get_memory_size(id: u32) -> usize {
         RETRO_MEMORY_SYSTEM_RAM | RETRO_MEMORY_VIDEO_RAM
             if core.scenario.starts_with("state-live") =>
         {
+            1
+        }
+        RETRO_MEMORY_SYSTEM_RAM if core.scenario.starts_with("state-context-checkpoints-cheat") => {
             1
         }
         RETRO_MEMORY_SAVE_RAM if core.scenario.starts_with("save-subsystem") => 1,
@@ -716,6 +724,13 @@ extern "C" fn retro_run() {
 #[unsafe(no_mangle)]
 extern "C" fn retro_cheat_set(index: u32, enabled: bool, code: *const c_char) {
     with_core(|core| {
+        if core.scenario.starts_with("state-context-checkpoints-cheat") {
+            // SAFETY: The frontend lends a C string for the duration of this call.
+            core.cheat = index == 0 && enabled && unsafe { CStr::from_ptr(code) } == c"block-A";
+            if core.scenario.ends_with("-leak") {
+                RTC.with(|rtc| rtc[1].set(99));
+            }
+        }
         if core.scenario.starts_with("cheats-") {
             // SAFETY: The frontend lends a C string for the duration of this call.
             let code = unsafe { CStr::from_ptr(code) }.to_str().unwrap();
@@ -730,6 +745,9 @@ extern "C" fn retro_cheat_set(index: u32, enabled: bool, code: *const c_char) {
 #[unsafe(no_mangle)]
 extern "C" fn retro_cheat_reset() {
     with_core(|core| {
+        if !core.scenario.ends_with("-sticky") {
+            core.cheat = false;
+        }
         if core.scenario.starts_with("cheats-") {
             core.check_cheat_route("cheat clear");
             if core.scenario == "cheats-shutdown" {

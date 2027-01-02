@@ -142,6 +142,52 @@ fn recorded_window_corrects_a_real_input_edge_and_checks_the_retained_tail() {
 }
 
 #[test]
+fn recorded_cheat_counts_each_channel_and_verifies_replays() {
+    let dir = support::TestDir::new("cheat");
+    let input = dir.0.join("route.rfr");
+    let content = retroflux_recording::content_id(None::<&[u8]>).unwrap();
+    recorded_route(&input, content, true);
+    let recording = retroflux_recording::Replay::open(&input).unwrap();
+    let run = |suffix: &str, code: &str| {
+        let mut cmd = fixture(&format!("state-context-checkpoints-cheat{suffix}"));
+        cmd.args(["--cheat-code", code, "--near", "10", "--replay-input"])
+            .arg(&input);
+        cmd
+    };
+    // A is pressed for seven frames. While enabled, RAM changes throughout,
+    // audio changes on release, and only RTC (not save RAM) changes on press.
+    for (code, pressed, released) in [("block-A", 7, 53), ("unknown", 0, 0)] {
+        assert_eq!(
+            passed(&mut run("", code)),
+            json!({
+                "status":"passed", "core":"Diagnostic", "first_frame":9, "window_frames":60,
+                "content_id":blake3::Hash::from(content).to_string(),
+                "recording_checksum":blake3::Hash::from(recording.checksum()).to_string(),
+                "video_changed_frames":pressed, "audio_changed_frames":released,
+                "ram_changed_frames":pressed + released, "storage_changed_frames":pressed,
+                "state_changed_frames":pressed,
+            })
+        );
+    }
+    for (suffix, reason) in [
+        ("-leak", "RTC storage changed"),
+        ("-lost", "active replay frame 9"),
+        ("-sticky", "cleared frame 9"),
+        ("-ram", "disabled frame 9: system RAM differs"),
+    ] {
+        failed(&mut run(suffix, "block-A"), reason);
+    }
+    // The cheat probe needs ordinary state, not rollback support or a RAM mapping.
+    let mut cmd = fixture("state-context-checkpoints-unavailable");
+    cmd.args(["--cheat-code", "unknown", "--replay-input"])
+        .arg(&input);
+    failed(&mut cmd, "--near");
+    assert_eq!(passed(cmd.args(["--near", "10"]))["ram_changed_frames"], 0);
+    failed(&mut run("", ""), "--cheat-code");
+    failed(pulse().args(["--cheat-code", "unknown"]), "--replay-input");
+}
+
+#[test]
 fn recorded_window_requires_matching_content_and_an_input_change_with_a_suffix() {
     let dir = support::TestDir::new("recorded-invalid");
     for (name, content, edge, reason) in [
@@ -155,12 +201,10 @@ fn recorded_window_requires_matching_content_and_an_input_change_with_a_suffix()
     ] {
         let path = dir.0.join(name);
         recorded_route(&path, content, edge);
-        failed(
-            fixture("state-context-checkpoints")
-                .args(["--near", "10", "--replay-input"])
-                .arg(path),
-            reason,
-        );
+        let mut cmd = fixture("state-context-checkpoints");
+        cmd.args(["--near", "10", "--replay-input"]).arg(path);
+        failed(&mut cmd, reason);
+        failed(cmd.args(["--cheat-code", "unknown"]), reason);
     }
 }
 

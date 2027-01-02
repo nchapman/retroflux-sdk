@@ -60,6 +60,11 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "state-audio-drift"
             | "state-context"
             | "state-context-checkpoints"
+            | "state-context-checkpoints-cheat"
+            | "state-context-checkpoints-cheat-leak"
+            | "state-context-checkpoints-cheat-lost"
+            | "state-context-checkpoints-cheat-sticky"
+            | "state-context-checkpoints-cheat-ram"
             | "state-context-checkpoints-leak"
             | "state-context-checkpoints-fresh"
             | "state-context-checkpoints-ignored"
@@ -292,6 +297,18 @@ impl Core {
             return;
         }
         let mut samples = [input(1, 5, 1, 0), input(0, 1, 0, 8), -7, self.frame as i16];
+        let blocked = self.cheat && samples[1] != 0;
+        if self.scenario.starts_with("state-context-checkpoints-cheat") {
+            // An enabled flag in RAM persists even between button presses.
+            let stale = self.scenario.ends_with("-ram") && self.observation.restored;
+            super::CHEAT_RAM.set(u8::from(self.cheat || stale));
+            super::RTC.with(|rtc| rtc[1].set(u8::from(blocked)));
+            if blocked {
+                samples[1] = 0;
+            } else if self.cheat {
+                samples[2] += 1;
+            }
+        }
         if checkpoints {
             self.observation.latched_a = samples[1] != 0 && !self.scenario.ends_with("-ignored");
             if phase == 1 && self.scenario.ends_with("-audio") {
@@ -390,7 +407,7 @@ impl Core {
             }
         }
         let mut pixels = [1u16, 2, 99, 3, 4, 99];
-        if self.scenario == "state-video-drift" && self.observation.restored {
+        if blocked || (self.scenario == "state-video-drift" && self.observation.restored) {
             pixels[0] = 0xffff;
         }
         let data = if duplicate {
@@ -550,6 +567,9 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
             // Only the scripted observations end after three frames.
             if checkpoints || core.scenario == "save-subsystem" || frame <= 3 {
                 core.frame = frame;
+                if core.scenario == "state-context-checkpoints-cheat-lost" {
+                    core.cheat = false;
+                }
                 match core.scenario.as_str() {
                     "state-context-early-rollback" => {
                         super::SAVE_RAM.with(|ram| ram[0].set(u8::from(frame != 0)))

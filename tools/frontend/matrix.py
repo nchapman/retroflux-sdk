@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 
 from .__main__ import CASES, SMOKE
+from .cheats import CHANNELS, FAMILIES, GRAMMARS
 from .netplay import DIAGNOSTIC, controller_rom
 from .pilots import PILOTS
 from .session import NIGHTLY_SHA256
@@ -113,15 +114,103 @@ def recording(row, counts, seen):
         counts[field] += result[field]
 
 
+def database(row, counts, seen):
+    guest, name = row['guest'], row['id']
+    require(guest in GRAMMARS and row['suite'] == f'shared-{guest}')
+    require(row.keys() - {'window'} == {'guest', 'suite', 'id', 'case', 'core_sha256', 'snapshot',
+                                        'file_sha256', 'entries', 'candidates', 'trials'})
+    require(isinstance(name, str) and name.strip() and (guest, 'database', name) not in seen)
+    seen.add((guest, 'database', name))
+    entries, candidates, trials = row['entries'], row['candidates'], row['trials']
+    require(type(entries) is int and entries >= 0 and isinstance(candidates, dict))
+    require(candidates.keys() <= FAMILIES and all(type(n) is int and n > 0 for n in candidates.values()))
+    require(sum(candidates.values()) <= entries and isinstance(trials, list) and bool(trials) == bool(candidates))
+    if row['file_sha256'] is None:
+        require(not entries)
+    else:
+        digest(row['file_sha256'])
+        counts['exact'] += 1
+    counts['routes'] += 1
+    counts['with_candidates'] += bool(candidates)
+    counts['entries'] += entries
+    counts['candidates'] += sum(candidates.values())
+    for family, n in candidates.items():
+        counts[family, 'candidates'] += n
+    if 'window' in row:
+        window = row['window']
+        require(trials and isinstance(window, dict) and window.keys() == {'first_frame', 'content_id', 'recording_checksum'})
+        require(type(window['first_frame']) is int and 2 <= window['first_frame'] <= 100_120)
+        digest(window['content_id'])
+        key = (guest, 'database-checksum', digest(window['recording_checksum']))
+        require(key not in seen)
+        seen.add(key)
+    indices, remaining = set(), Counter(candidates)
+    for trial in trials:
+        index, family, status = trial['index'], trial['family'], trial['status']
+        require(type(index) is int and 0 <= index < 10**9 and index not in indices and remaining[family] > 0)
+        indices.add(index)
+        remaining[family] -= 1
+        require(status in ('passed', 'blocked', 'failed'))
+        counts[status] += 1
+        counts[family, status] += 1
+        if status != 'passed':
+            require(trial.keys() == {'index', 'family', 'status', 'reason'})
+            if 'window' not in row:
+                require(status == 'blocked' and trial['reason'] in ('missing content', 'no eligible input edge'))
+            else:
+                require(trial['reason'] == ('timeout' if status == 'blocked' else 'conformance rejected'))
+            continue
+        require('window' in row and trial.keys() == {'index', 'family', 'status', 'changes'})
+        changes = trial['changes']
+        require(isinstance(changes, dict) and changes.keys() == set(CHANNELS))
+        require(all(type(n) is int and 0 <= n <= 60 for n in changes.values()))
+        counts['effect'] += any(changes.values())
+        counts[family, 'effect'] += any(changes.values())
+        counts['video'] += bool(changes['video'])
+        counts['audio'] += bool(changes['audio'])
+
+
+def cheat_table(snapshot, guests):
+    lines = ['', f'Database cheats (snapshot `{snapshot}`). Candidate counts are syntax only. '
+             'Observed means at least one changed video, audio, RAM, storage or state frame in a '
+             '60-frame replay. Video and audio overlap. No change is inconclusive.', '',
+             '| Guest | Exact files/routes | Files with candidates | Candidates/entries | '
+             'Replay passed | Observed | Inconclusive | Video | Audio | Failed | Blocked |',
+             '|' + '---|' * 11]
+    for guest, c in guests.items():
+        if c:
+            lines.append(f"| {guest.upper()} | {c['exact']}/{c['routes']} | {c['with_candidates']} | "
+                         f"{c['candidates']}/{c['entries']} | {c['passed']} | {c['effect']} | "
+                         f"{c['passed'] - c['effect']} | {c['video']} | {c['audio']} | "
+                         f"{c['failed']} | {c['blocked']} |")
+    lines += ['', '| Guest | Format | Candidates | Replay passed | Observed | Failed | Blocked |',
+              '|' + '---|' * 7]
+    for guest, c in guests.items():
+        for family in sorted(FAMILIES):
+            if c[family, 'candidates']:
+                fields = ('candidates', 'passed', 'effect', 'failed', 'blocked')
+                values = ' | '.join(str(c[family, field]) for field in fields)
+                lines.append(f'| {guest.upper()} | {family} | {values} |')
+    return lines
+
+
 def render(rows):
     cells = {guest: {} for guest in GUESTS}
     recordings = {guest: Counter() for guest in GUESTS}
+    cheats = {guest: Counter() for guest in GUESTS}
+    snapshot = None
     seen, cores = set(), {}
     for row in rows:
         guest = row['guest']
         core = digest(row['core_sha256'])
         require(cores.setdefault(guest, core) == core)
         case = row.get('case', 'loopback')
+        if case == 'database-cheats':
+            pin = digest(row['snapshot'])
+            require(snapshot is None or snapshot == pin)
+            snapshot = pin
+            database(row, cheats[guest], seen)
+            continue
         if case == 'recording':
             recording(row, recordings[guest], seen)
             continue
@@ -155,6 +244,8 @@ def render(rows):
         columns = (*CASES, 'missing-bios' if guest == 'psx' else 'smoke', 'loopback', 'recording', 'storage')
         values = [evidence.get(c, 'untested') for c in columns]
         lines.append('| ' + ' | '.join([guest.upper(), *values]) + ' |')
+    if snapshot:
+        lines.extend(cheat_table(snapshot, cheats))
     return '\n'.join(lines)
 
 

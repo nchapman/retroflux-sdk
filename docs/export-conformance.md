@@ -186,6 +186,28 @@ identities, window length, peer correction length and whether save or RTC
 bytes differ between the window endpoints. It doesn't assert that the
 candidate reached the reference's milestone or that storage survives exit.
 
+## Recorded cheat effects
+
+Add `--cheat-code CODE` to `conformance --replay-input PATH --near FRAME`
+with matching content and a trusted core. This replaces recorded recovery,
+not an additional rollback requirement. The [database runner](retroarch-pilots.md#database-cheats)
+selects pinned entries automatically. The argument is visible to local process
+inspection; the JSON result omits it.
+
+Lab compares a clean window with the same 60 inputs after enabling one entry
+in slot 0 at the cut. It restores the ordinary state and host save/RTC bytes
+before each continuation. With the cheat retained or re-enabled, every step
+must reproduce the active run. Disabling it or clearing the active list must
+reproduce the clean run. Lab compares video, audio, AV mode, system RAM,
+storage and serialized state, and rejects immediate storage mutation by the
+cheat callbacks. Restoring storage is deliberate: disabling a code alone
+doesn't undo writes already made by the game.
+
+The five `*_changed_frames` counts compare active against clean video, audio,
+RAM, storage and state separately. Zero across all five is inconclusive:
+libretro's cheat callbacks have no acceptance status, and this short window
+may never exercise a valid code. Absent memory can't demonstrate an effect.
+
 ## Generate RetroArch metadata
 
 Use the [Pulse declaration](../cores/pulse-libretro/core-info.toml) as a

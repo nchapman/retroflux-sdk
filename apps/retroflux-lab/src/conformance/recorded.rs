@@ -44,6 +44,17 @@ impl Route {
         })
     }
 
+    fn report(&self, session: &LibretroSession, mut fields: Value) -> Value {
+        fields["status"] = json!("passed");
+        fields["core"] = json!(session.core_name());
+        fields["first_frame"] = json!(self.prefix.len() + 1);
+        fields["window_frames"] = json!(WINDOW);
+        fields["content_id"] = json!(blake3::Hash::from(self.recording.content()).to_string());
+        fields["recording_checksum"] =
+            json!(blake3::Hash::from(self.recording.checksum()).to_string());
+        fields
+    }
+
     fn warm_up(&self, session: &mut LibretroSession, probe: &mut Probe) -> AppResult<()> {
         self.recording
             .check_content(content_id(session.content_reader()?)?)?;
@@ -171,6 +182,14 @@ impl Baseline {
 pub(super) fn check(args: &ArgMatches, path: &Path) -> AppResult<Value> {
     let target = *args.get_one::<u32>("near").expect("required by clap") as usize;
     let route = Route::open(path, target)?;
+    if let Some(code) = args.get_one::<String>("cheat-code") {
+        return with_session(args, |session, probe| {
+            route.warm_up(session, probe)?;
+            let changes =
+                super::cheats::check(session, probe, &route.inputs, route.prefix.len() + 1, code)?;
+            Ok(route.report(session, changes))
+        });
+    }
     let (baseline, report) = with_session(args, |session, probe| {
         route.warm_up(session, probe)?;
         let storage = Storage::read(session, probe)?;
@@ -191,13 +210,10 @@ pub(super) fn check(args: &ArgMatches, path: &Path) -> AppResult<Value> {
         }
         counts.require_output("uninterrupted")?;
         let advanced = Storage::read(session, probe)?;
-        let report = json!({
-            "status":"passed", "core":session.core_name(), "first_frame":route.prefix.len()+1,
-            "window_frames":WINDOW, "corrected_frames":DELAY,
+        let report = route.report(session, json!({
+            "corrected_frames":DELAY,
             "save_changed":storage.save != advanced.save, "rtc_changed":storage.rtc != advanced.rtc,
-            "content_id":blake3::Hash::from(route.recording.content()).to_string(),
-            "recording_checksum":blake3::Hash::from(route.recording.checksum()).to_string(),
-        });
+        }));
         // Only ordinary state restore requires separate host storage management.
         session.restore_state(&mut probe.host(), &state)?;
         advanced.verify(session, probe, "state-only rewind")?;

@@ -18,6 +18,10 @@ run = [
     "python3 -B tools/check_docs.py",
 ]
 
+[tasks."state:cheats"]
+description = "Measure pinned local database cheats on reviewed input windows"
+run = "python3 -B -m tools.frontend.cheats"
+
 [tasks."state:gameplay"]
 description = "Verify reviewed input windows or replay them against a trusted pilot export"
 run = "python3 -B -m tools.frontend.gameplay"
@@ -162,7 +166,7 @@ run = [
     { task = "docs:check" },
     "python3 -B tools/test_native_bench.py",
     "python3 -B -m unittest tools.rollback.test_check tools.rollback.test_state_bench",
-    "python3 -B -m unittest tools.frontend.test_pilots tools.frontend.test_latency tools.frontend.test_netplay tools.frontend.test_gameplay tools.frontend.test_matrix",
+    "python3 -B -m unittest tools.frontend.test_pilots tools.frontend.test_latency tools.frontend.test_netplay tools.frontend.test_gameplay tools.frontend.test_matrix tools.frontend.test_cheat_assets tools.frontend.test_cheats",
     "rustfmt --edition 2024 --check tools/rollback/*.rs tools/gb-inspect/main.rs",
     "python3 -B -m unittest discover -s tools/native -t .",
     { task = "dsp:check" },

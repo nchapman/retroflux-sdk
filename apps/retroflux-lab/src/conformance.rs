@@ -1,4 +1,5 @@
 //! Exercise a trusted software export through the public loader, not the native SDK.
+mod cheats;
 mod live_ram;
 mod recorded;
 mod rollback;
@@ -56,6 +57,14 @@ pub(super) fn command() -> Command {
                 .requires("replay-input")
                 .value_parser(value_parser!(u32).range(1..=100_000))
                 .help("Target one-based frame; select the nearest eligible input change within 120 steps"),
+        )
+        .arg(
+            Arg::new("cheat-code")
+                .long("cheat-code")
+                .value_name("CODE")
+                .requires("replay-input")
+                .value_parser(clap::builder::NonEmptyStringValueParser::new())
+                .help("Instead verify cheat replay in the recorded window; no observed change is inconclusive"),
         )
         .arg(
             Arg::new("set-option")

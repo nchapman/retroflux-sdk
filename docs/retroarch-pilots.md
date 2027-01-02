@@ -264,10 +264,61 @@ than assuming a gameplay difference. Exit 2 means blocked or invalid, 1 failed,
 0 passed. Always reconcile the selected IDs and exit code.
 
 The [matrix](../tools/frontend/matrix.py) accepts one or more JSONL files from
-`state:frontend`, `state:netplay` and `state:gameplay` (not inventory). It
+`state:frontend`, `state:netplay`, `state:gameplay` (not inventory) and
+[`state:cheats`](#database-cheats). It
 rejects duplicate cases, inconsistent builds per guest and malformed evidence.
 It counts only supplied records; an absent result is not a pass. Save and
 RTC change counts compare the two endpoints; unchanged or absent storage
 does not establish persistence coverage. A successful recovery check is not
 a reference comparison, an actual frontend gameplay run or a test of game-specific
 cheats. Keep the ports' own frozen acceptance and lifecycle gates.
+
+## Database cheats
+
+`state:cheats` runs the same reviewed routes and options through the **core**
+handler. It doesn't launch RetroArch or test the frontend's RAM handler. Use a
+trusted local machine: the code travels in a child process argument. Build Lab
+as above, put `zstd` on PATH (also required for the asset tests in `mise run
+check`), and use an authorized, already populated `retroflux-db` assets root.
+The default snapshot in [the runner](../tools/frontend/cheats.py) pins the
+`cheats.libretro` collection from `libretro/libretro-database` at
+`ebd053693daaf0b355afad39ef9a0d4d0c892f2f`. `--snapshot HEX` selects another
+local pin. Nothing is downloaded, refreshed or installed.
+
+```sh
+mise run state:cheats -- nes --assets "$ASSETS" --core "$nes" \
+  --library "$NES_LIBRARY" > nes-cheats.jsonl
+mise run state:matrix -- nes-cheats.jsonl recorded.jsonl > matrix.md
+```
+
+Run separately for `gb` and `gbc` with their own libraries. Use `--case ID`
+to select one route. With that flag, repeat `--entry N` to choose specific
+zero-based candidate indices, or set `--near FRAME` to probe another input
+edge. Keep supplemental runs separate. The matrix rejects duplicate routes,
+mixed asset snapshots and mixed builds per guest. It counts only supplied
+rows. Keep JSONL, stderr, local paths, reports and assets out of Git.
+
+1. The [loader](../tools/frontend/cheat_assets.py) checks snapshot identity,
+   manifest, compressed and decoded file sizes and SHA-256. Only an exact
+   system and filename stem match counts, including region and revision.
+   This is not a guarantee the code targets that cartridge. The indexed
+   `.cht` subset takes nonempty in-range emulator codes (handler 0 or
+   absent), not descriptions, frontend writes or duplicate fields. It
+   doesn't implement escaped strings, multiline values or section formats.
+2. **Candidates** match the current port's syntax, not a response from the
+   loaded binary. `ram` means internal NES RAM or GB GameShark work/echo/high
+   RAM; `genie` and `compare` are single Game Genie codes without and with a
+   comparison. Groups use `+` or `;` and count once as `group-ram`,
+   `group-genie` (including comparisons) or `mixed`. By default the lowest
+   index in each represented family runs verbatim, alone in slot 0. A file
+   with no candidate contributes to coverage but not trial counts.
+3. [Lab checks replay](export-conformance.md#recorded-cheat-effects) for each
+   selected entry. A passing replay can still have **no observed effect**.
+   An effect confined to state or storage need not be visible to a player.
+   Neither a changed frame nor a filename establishes the advertised behavior.
+   The sample is deterministic, not a random estimate of database accuracy.
+
+Exit 2 means invalid input, no selected trials or at least one blocked trial
+(missing content, timeout or no eligible edge); exit 1 means a failure without
+blocks. Inspect both columns and reconcile route counts before using a matrix.
+Exit 0 means all selected replays passed, not that all entries worked.
