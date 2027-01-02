@@ -674,7 +674,12 @@ impl SerializationQuirks {
         (flags & Self::SUPPORTED) | u64::from(RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE)
     }
 
-    pub(super) fn check_checkpoint(&self) -> Result<(), CoreError> {
+    pub(super) fn check_checkpoint(&self, kind: super::CheckpointKind) -> Result<(), CoreError> {
+        let local = RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT
+            | RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT;
+        if kind == super::CheckpointKind::Rollback && self.0 & u64::from(local) != 0 {
+            return Err(CoreError::SaveState("rollback requires portable states"));
+        }
         if self.0 & u64::from(RETRO_SERIALIZATION_QUIRK_INCOMPLETE) != 0 {
             return Err(CoreError::SaveState(
                 "incomplete states cannot be used for checkpoints",
@@ -1655,6 +1660,21 @@ mod tests {
             0
         );
         quirks.check_persistent().unwrap();
+    }
+
+    #[test]
+    fn architecture_restrictions_allow_local_snapshots_but_not_peer_rollback() {
+        use crate::CheckpointKind::{Rollback, SameBinary, SameInstance};
+        for flag in [
+            RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT,
+            RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT,
+        ] {
+            let mut quirks = SerializationQuirks::default();
+            quirks.negotiate(u64::from(flag));
+            quirks.check_checkpoint(SameInstance).unwrap();
+            quirks.check_checkpoint(SameBinary).unwrap();
+            assert!(quirks.check_checkpoint(Rollback).is_err());
+        }
     }
 
     #[test]

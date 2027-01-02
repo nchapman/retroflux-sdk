@@ -4,7 +4,7 @@ use retroflux_core::{
 };
 use retroflux_sdk::{
     AvInfo, Content, Control, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry,
-    Load, LoadConfig, LoadContent, NativeSession, Region, Step, StereoSample,
+    Load, LoadConfig, LoadContent, NativeSession, Region, StateContext, Step, StereoSample,
 };
 
 #[derive(Default)]
@@ -515,7 +515,6 @@ impl Emulator for LocalState {
 
 #[test]
 fn same_session_permits_explicit_local_snapshots_but_not_persistence() {
-    use retroflux_sdk::StateContext;
     let mut session = NativeSession::<LocalState>::load(Content::None).unwrap();
     with_host(|host| {
         assert!(
@@ -533,6 +532,7 @@ fn same_session_permits_explicit_local_snapshots_but_not_persistence() {
                 .contains("SameSession")
         );
     });
+    assert_eq!(session.state_bytes_for(StateContext::Rollback), 0);
     assert_eq!(session.state_bytes_for(StateContext::SameBinary), 0);
     assert_eq!(session.state_bytes_for(StateContext::SameInstance), 1);
     let mut bytes = [0];
@@ -541,6 +541,86 @@ fn same_session_permits_explicit_local_snapshots_but_not_persistence() {
     session.unserialize(&[2]).unwrap();
     session.serialize(&mut bytes).unwrap();
     assert_eq!(bytes, [2]);
+}
+
+struct ClockMode {
+    emulated: bool,
+}
+
+impl Emulator for ClockMode {
+    const INFO: CoreInfo = Machine::INFO;
+    const OPTIONS: &'static [CoreOption] = &[CoreOption::new(
+        "clock",
+        "Clock",
+        "real",
+        &["real", "emulated"],
+    )];
+    const STATE_BYTES: usize = 1;
+    const RTC_BYTES: usize = 1;
+    const STATE_SUPPORT: retroflux_sdk::StateSupport = retroflux_sdk::StateSupport::Deterministic;
+
+    fn load(_: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        Ok(Self {
+            emulated: config.options()[0].1 == "emulated",
+        })
+    }
+    fn set_option(&mut self, _: &str, value: &str) -> Result<(), CoreError> {
+        self.emulated = value == "emulated";
+        Ok(())
+    }
+    fn rollback_available(&self) -> bool {
+        self.emulated
+    }
+    fn reset(&mut self) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn av_info(&self) -> AvInfo {
+        Machine::default().av_info()
+    }
+    fn run_frame(&mut self, _: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        Ok(Step::Continue)
+    }
+    fn serialize_for(&self, context: StateContext, bytes: &mut [u8]) -> Result<(), CoreError> {
+        assert!(context != StateContext::Rollback || self.emulated);
+        bytes[0] = 7;
+        Ok(())
+    }
+    fn unserialize_for(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), CoreError> {
+        assert!(context != StateContext::Rollback || self.emulated);
+        assert_eq!(bytes, [7]);
+        Ok(())
+    }
+}
+
+#[test]
+fn rollback_tracks_live_clock_mode_before_calling_either_codec() {
+    let mut session = NativeSession::<ClockMode>::load(Content::None).unwrap();
+    let rollback = StateContext::Rollback;
+    assert_eq!(session.state_bytes_for(rollback), 0);
+    session.set_option("clock", "emulated").unwrap();
+    assert_eq!(session.state_bytes_for(rollback), 2);
+    let mut snapshot = [0; 2];
+    session.serialize_for(rollback, &mut snapshot).unwrap();
+    session.set_option("clock", "real").unwrap();
+    session.rtc()[0].set(9);
+    assert_eq!(session.state_bytes_for(rollback), 0);
+    assert!(session.serialize_for(rollback, &mut [0; 2]).is_err());
+    assert!(session.unserialize_for(rollback, &snapshot).is_err());
+    assert!(!session.is_failed());
+    assert_eq!(session.rtc()[0].get(), 9);
+    for (context, size) in [
+        (StateContext::Normal, 1),
+        (StateContext::SameInstance, 2),
+        (StateContext::SameBinary, 2),
+    ] {
+        assert_eq!(session.state_bytes_for(context), size);
+        let mut bytes = vec![0; size];
+        session.serialize_for(context, &mut bytes).unwrap();
+        session.unserialize_for(context, &bytes).unwrap();
+    }
+    session.set_option("clock", "emulated").unwrap();
+    session.unserialize_for(rollback, &snapshot).unwrap();
+    assert_eq!(session.rtc()[0].get(), 0);
 }
 
 struct Calendar(u64);

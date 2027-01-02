@@ -66,6 +66,9 @@ impl Emulator for Clock {
             Step::Continue
         })
     }
+    fn rollback_available(&self) -> bool {
+        !REAL_TIME.get()
+    }
     fn serialize(&self, dst: &mut [u8]) -> Result<(), CoreError> {
         retroflux_state::encode(&self.0, dst)?;
         Ok(())
@@ -92,6 +95,7 @@ thread_local! {
     static LEVEL: Cell<u32> = const { Cell::new(0) };
     static QUIRKS: Cell<u64> = const { Cell::new(0) };
     static CLIENT_QUERIES: Cell<u32> = const { Cell::new(0) };
+    static REAL_TIME: Cell<bool> = const { Cell::new(false) };
     static WRONG_FORMAT: Cell<bool> = const { Cell::new(false) };
     static STOP: Cell<bool> = const { Cell::new(false) };
     static SHUTDOWN: Cell<bool> = const { Cell::new(false) };
@@ -227,6 +231,22 @@ fn rollback_restores_storage_but_disk_saves_leave_it_alone() {
         assert_eq!(&states[3][22..], original);
         assert!(states.iter().all(|bytes| bytes.len() == disk.len()));
         retro_run();
+        // The ABI capacity is fixed even when the live clock mode blocks rollback.
+        REAL_TIME.set(true);
+        CONTEXT.set(contexts[3]);
+        let checkpoint = &states[3];
+        let mut buffer = vec![0_u8; checkpoint.len()];
+        assert_eq!(retro_serialize_size(), checkpoint.len());
+        assert!(!retro_serialize(buffer.as_mut_ptr().cast(), buffer.len()));
+        assert!(!retro_unserialize(
+            checkpoint.as_ptr().cast(),
+            checkpoint.len()
+        ));
+        CONTEXT.set(contexts[0]);
+        assert_eq!(payload(&capture()), [0x35, 0x12, 0, 0]);
+        REAL_TIME.set(false);
+        CONTEXT.set(contexts[3]);
+        assert_eq!(payload(&capture()), [0x35, 0x12, 0x35, 1]);
         for (source, snapshot) in contexts.iter().zip(&states) {
             for dest in contexts {
                 if dest != *source {

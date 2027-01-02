@@ -288,6 +288,18 @@ pub trait Emulator: Sized {
         Self::STATE_BYTES
     }
 
+    /// Restrict [`StateContext::Rollback`] for the current load and live options.
+    /// For example, return `false` when a cartridge uses a real-time clock
+    /// rather than emulated time. This cannot promote weaker [`Self::STATE_SUPPORT`]
+    /// or relax the portability requirement for [`StateSupport::Deterministic`].
+    ///
+    /// [`NativeSession`] checks before rollback capture and restore, even for
+    /// previously captured bytes. Keep this query free of side effects. It does
+    /// not change other contexts, the fixed export size or [`Self::ATOMIC_RESTORE`].
+    fn rollback_available(&self) -> bool {
+        true
+    }
+
     /// Reset machine state without changing the loaded AV mode.
     /// A failed reset may have changed the machine and ends the session.
     /// The libretro exporter requests shutdown since `retro_reset` returns void.

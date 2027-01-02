@@ -10,7 +10,8 @@ impl<E: Emulator> NativeSession<E> {
             .chain(self.subsystem_memory().map(|(_, bytes)| bytes))
     }
 
-    /// Exact size for a use, or zero if unsupported. Temporary states include
+    /// Exact size for a use, or zero if currently unsupported. Rollback availability
+    /// can change with live options; see [`Emulator::rollback_available`]. Temporary states include
     /// save RAM, RTC and component saves in declaration order after the machine.
     pub fn state_bytes_for(&self, context: StateContext) -> usize {
         if self.state_bytes == 0 || context == StateContext::Normal {
@@ -18,7 +19,8 @@ impl<E: Emulator> NativeSession<E> {
         }
         if E::STATE_SUPPORT == StateSupport::Basic
             || (context == StateContext::Rollback
-                && E::STATE_SUPPORT != StateSupport::Deterministic)
+                && (E::STATE_SUPPORT != StateSupport::Deterministic
+                    || !self.emulator.rollback_available()))
             || (context == StateContext::SameBinary
                 && E::STATE_PORTABILITY == StatePortability::SameSession)
         {

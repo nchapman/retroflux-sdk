@@ -72,7 +72,8 @@ pub enum StateSupport {
     Serialized,
     /// Corrected inputs replay identically across compatible peers. Requires
     /// [`StatePortability::Portable`] and canonical [`StateContext::Rollback`]
-    /// bytes. Verify both the encoding and replay before opting in.
+    /// bytes. Verify both the encoding and replay before opting in. Restrict
+    /// incompatible loads or options with [`crate::Emulator::rollback_available`].
     Deterministic,
 }
 

@@ -188,6 +188,10 @@ impl<const REQUIRED: bool, const PORTABLE: bool, const SERIALIZED: bool> Emulato
         std::slice::from_ref(&self.ticks)
     }
 
+    fn rollback_available(&self) -> bool {
+        self.fault != b"real time"
+    }
+
     fn state_bytes(&self) -> usize {
         if self.fault == b"no states" { 0 } else { 2 }
     }
@@ -606,6 +610,10 @@ fn rollback_requires_deterministic_state_and_a_real_correction() {
         Checks::<TestCounter<false, false>>::new(Content::None, &prediction)
             .rollback(0, &[Frame([1; FRAME_BYTES])]),
         "StateSupport::Deterministic",
+    );
+    fails(
+        checks(b"real time").rollback(1, &prediction),
+        "rollback state unavailable",
     );
     fails(
         checks(b"no states").rollback(0, &prediction),

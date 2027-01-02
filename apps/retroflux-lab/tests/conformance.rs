@@ -215,6 +215,53 @@ fn rejects_ordinary_only_states_and_incomplete_checkpoint_restores() {
 }
 
 #[test]
+fn rollback_transfers_a_peer_checkpoint_and_replays_only_corrected_frames() {
+    let dir = support::TestDir::new("rollback-trace");
+    let trace = dir.0.join("trace");
+    let report = passed(
+        diagnostic("state-context-checkpoints", 2)
+            .env("RETROFLUX_TRACE", &trace)
+            .args(["--require-rollback", "--require-save", "--require-rtc"]),
+    );
+    assert_eq!(report["frames"], 2);
+    assert_eq!(report["checkpoints"]["same_binary"], "passed");
+    assert_eq!(
+        report["rollback"],
+        json!({"status":"passed", "corrected_frames":3})
+    );
+    let events = fs::read_to_string(trace).unwrap();
+    let (before, after) = events.split_once("checkpoint restore=3").unwrap();
+    assert_eq!(
+        before
+            .matches("input port=0 device=1 index=0 id=8 value=1")
+            .count(),
+        3
+    );
+    assert!(!before.contains("phase=1"));
+    assert_eq!(after.matches("phase=1").count(), 3);
+    assert!(after.rsplit_once("phase=1").unwrap().1.contains("phase=0"));
+}
+
+#[test]
+fn rollback_rejects_ignored_predictions_leaked_storage_and_replay_drift() {
+    failed(
+        diagnostic("state-context-checkpoints-frozen", 2)
+            .args(["--require-rollback", "--require-rtc"]),
+        "prediction did not change required RTC",
+    );
+    for (fault, reason) in [
+        ("ignored", "prediction did not change rollback state"),
+        ("rtc", "rollback restore: RTC storage changed"),
+        ("audio", "rollback frame 3: output differs"),
+        ("bytes", "rollback frame 3: checkpoint differs"),
+        ("unavailable", "rollback capture"),
+    ] {
+        let scenario = format!("state-context-checkpoints-{fault}");
+        failed(diagnostic(&scenario, 2).arg("--require-rollback"), reason);
+    }
+}
+
+#[test]
 fn missing_capabilities_are_optional_unless_required() {
     let report = passed(&mut diagnostic("diff", 4));
     assert_eq!(report["unsupported_count"], 3);

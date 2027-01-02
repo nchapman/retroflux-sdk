@@ -31,6 +31,7 @@ repeated initialization. This is not a sandbox or a timeout.
 - `--require-checkpoints` adds the [temporary checks](#temporary-checkpoints)
   below. It requires ordinary states too. Leave it off for Basic cores like
   Pulse.
+- `--require-rollback` includes those checks and tests [corrected input replay](#corrected-input-replay).
 
 ## What a pass means
 
@@ -97,12 +98,40 @@ It also opens a fresh load of the same mapped library and resumes from
 **without host repair**. Both retained continuations must match step N's
 video, audio, AV mode and storage. The normal reset and clean reload checks
 still run. On success `checkpoints.same_instance` and `checkpoints.same_binary`
-are `passed`; without the flag the object is absent.
+are `passed`; without either checkpoint flag the object is absent.
 
 This targets context-aware SDK exports, not arbitrary cores. It doesn't test
 another address space, pointer portability, cross-build compatibility, the
 frontend's choice of context, corrected inputs or netplay. Pair it with
 [native conformance](conformance.md) over longer routes.
+
+## Corrected input replay
+
+For a deterministic configuration, replace `--require-checkpoints` above
+with `--require-rollback`. Use a trusted public diagnostic that responds to
+player one's A button (e.g. the NES counter or GB's clocked counter with
+emulated time). This probe intentionally changes input **outside** the
+reported N frames.
+
+Lab runs two independent loads through N neutral steps. Their rollback
+snapshots must match byte for byte. One load continues uninterrupted.
+On the other, Lab holds A for three **retained** frames. At least one
+prediction must change a checkpoint relative to the clean route. Required
+save RAM and RTC must differ from the checkpoint by the end of prediction.
+
+Lab restores the first load's checkpoint into the second without copying
+storage separately. The restored state, storage and AV mode must match.
+It then replays the three inputs as neutral in `Replay` and takes one more
+ordinary step. At each boundary it compares video, audio, AV mode, storage
+and rollback bytes against the clean run using digests for byte streams.
+On success the report adds `rollback.status = "passed"` and
+`rollback.corrected_frames = 3`. A refusal or an unobservable correction
+fails the command. A fixed `retro_serialize_size` alone doesn't establish
+rollback availability.
+
+Both loads use the same mapped library. Test [native checkpoint exchange](conformance.md#replay-corrected-inputs)
+across actual targets too. This command doesn't start RetroArch, transmit
+data or qualify a netplay transport.
 
 ## Generate RetroArch metadata
 

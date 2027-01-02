@@ -165,7 +165,8 @@ borrowed script, emulator and any observer buffers are caller-controlled.
 ## Replay corrected inputs
 
 For a core that declares `Emulator::STATE_SUPPORT = StateSupport::Deterministic`,
-use the route as the **correct** inputs. Pass only the predictions to replace.
+choose a configuration where `Emulator::rollback_available()` stays true.
+Use the route as the **correct** inputs. Pass only the predictions to replace.
 For example, change player one's first button for one of three predicted frames:
 
 ```rust
@@ -191,7 +192,8 @@ cannot switch modes, so a mismatch fails before calling the decoder.
 Choose an input that affects the guest and leave enough later frames to
 expose delayed effects. A passing test on one build doesn't verify
 cross-platform encoding, network transport or suppression of one-shot host
-effects.
+effects. Use [Lab's `--require-rollback`](export-conformance.md#corrected-input-replay)
+to check corrected replay through a compiled export as well.
 
 For a [portable format](sdk-execution.md#rollback-encoding), also test a
 trusted checkpoint from a different target or a hand-checked golden vector:

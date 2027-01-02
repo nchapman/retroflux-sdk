@@ -151,6 +151,10 @@ impl<E: Emulator> Emulator for Probe<E> {
         self.0.state_bytes()
     }
 
+    fn rollback_available(&self) -> bool {
+        self.0.rollback_available()
+    }
+
     fn serialize_for(&self, context: StateContext, bytes: &mut [u8]) -> Result<(), CoreError> {
         self.0.serialize_for(context, bytes)
     }

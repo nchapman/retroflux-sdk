@@ -1,10 +1,12 @@
 //! Exercise a trusted software export through the public loader, not the native SDK.
+mod rollback;
+
 use std::path::{Path, PathBuf};
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use retroflux_core::{
-    AudioSink, AvInfo, AvSink, Control, Host, InputSource, PixelFormat, Rtc, SaveRam, SaveState,
-    Session, Step, StereoSample, VideoFrame, VideoSink,
+    AudioSink, AvInfo, AvSink, Button, Control, Host, InputSource, PixelFormat, Rtc, SaveRam,
+    SaveState, Session, Step, StereoSample, VideoFrame, VideoSink,
 };
 use retroflux_libretro::{
     Checkpoint, CheckpointKind, Directories, LibretroCore, LibretroSession, MemoryRegion,
@@ -53,6 +55,12 @@ pub(super) fn command() -> Command {
                 .help("Check both temporary contexts; required save/RTC must differ from boot and change at step N"),
         )
         .arg(
+            Arg::new("require-rollback")
+                .long("require-rollback")
+                .action(ArgAction::SetTrue)
+                .help("Require checkpoints and corrected replay (predict three frames of player 1 A after step N)"),
+        )
+        .arg(
             Arg::new("require-state")
                 .long("require-state")
                 .action(ArgAction::SetTrue)
@@ -95,6 +103,9 @@ pub(super) fn run(args: &ArgMatches) -> AppResult<()> {
     with_session(args, |session, probe| {
         probe.step(session, "reload")?.require_output("reload")
     })?;
+    if args.get_flag("require-rollback") {
+        report["rollback"] = rollback::check(args)?;
+    }
     println!("{report}");
     Ok(())
 }
@@ -155,7 +166,7 @@ fn check(
     }
     let context = Storage::read(session, probe)?;
     let states = session.supports_states(&mut probe.host())?;
-    let checkpoints = args.get_flag("require-checkpoints");
+    let checkpoints = args.get_flag("require-checkpoints") || args.get_flag("require-rollback");
     if (args.get_flag("require-state") || checkpoints) && !states {
         return Err("required persistent state support unavailable".into());
     }
@@ -325,7 +336,7 @@ impl Storage {
 struct Probe {
     video: Video,
     audio: Audio,
-    input: Neutral,
+    input: Pad,
     mode: Mode,
 }
 
@@ -340,12 +351,24 @@ impl Probe {
     }
 
     fn step(&mut self, session: &mut LibretroSession, stage: &str) -> AppResult<Counts> {
+        self.step_with(session, stage, LibretroSession::step)
+    }
+
+    fn step_with(
+        &mut self,
+        session: &mut LibretroSession,
+        stage: &str,
+        run: impl FnOnce(
+            &mut LibretroSession,
+            &mut Host<'_>,
+        ) -> Result<Step, retroflux_libretro::CoreError>,
+    ) -> AppResult<Counts> {
         self.video.digest.reset();
         self.audio.digest.reset();
         self.video.frames = 0;
         self.video.repeats = 0;
         self.audio.samples = 0;
-        if session.step(&mut self.host())? != Step::Continue {
+        if run(session, &mut self.host())? != Step::Continue {
             return Err(format!("{stage}: core requested shutdown").into());
         }
         if self.mode.0.is_none_or(|av| av.sample_rate_hz == 0.0) {
@@ -471,11 +494,13 @@ impl AvSink for Mode {
 }
 
 #[derive(Default)]
-struct Neutral;
+struct Pad {
+    a: bool,
+}
 
-impl InputSource for Neutral {
+impl InputSource for Pad {
     fn poll(&mut self) {}
-    fn state(&self, _: u32, _: Control) -> i16 {
-        0
+    fn state(&self, port: u32, control: Control) -> i16 {
+        i16::from(self.a && port == 0 && control == Button::A.control())
     }
 }

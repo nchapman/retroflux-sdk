@@ -19,7 +19,7 @@ use super::{CoreOption, CoreOptionCategory, LibretroCore, Subsystem, SubsystemMe
 use crate::content::Content;
 use crate::{CoreError, ReadSeek};
 
-/// Temporary state guarantees for context-aware cores. Neither kind is a disk save.
+/// Temporary state guarantees for context-aware cores. Never use for disk saves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum CheckpointKind {
@@ -27,13 +27,23 @@ pub enum CheckpointKind {
     SameInstance = sys::RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE,
     /// May be restored on another load of this mapped library.
     SameBinary = sys::RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY,
+    /// Canonical peer snapshot for corrected-input replay, not ordinary rewind.
+    Rollback = sys::RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY,
 }
 
 /// An in-process snapshot, restored only through [`LibretroSession::restore_checkpoint`].
-/// The payload is intentionally opaque: it can contain pointers or overwrite saves.
+/// Only rollback states permit byte comparisons. Local-only payloads can contain pointers.
 pub struct Checkpoint {
     owner: Owner,
     bytes: Vec<u8>,
+}
+
+impl Checkpoint {
+    /// Compare canonical peer snapshots including any export header and storage.
+    /// These bytes can include private saves. Do not log them or use as disk states.
+    pub fn rollback_bytes(&self) -> Option<&[u8]> {
+        matches!(self.owner, Owner::Rollback(_)).then_some(&self.bytes)
+    }
 }
 
 enum Owner {
@@ -41,6 +51,7 @@ enum Owner {
     // The canonical cache key identifies the pinned mapping for the life of
     // this process, even if the file is replaced (LibretroCore::open_reusable).
     Binary(PathBuf),
+    Rollback(PathBuf),
 }
 
 /// Standard libretro memory blocks available for observation.
@@ -916,6 +927,7 @@ impl LibretroSession {
         let owner = match kind {
             CheckpointKind::SameInstance => Owner::Instance(self.instance.clone()),
             CheckpointKind::SameBinary => Owner::Binary(self.core.path.clone()),
+            CheckpointKind::Rollback => Owner::Rollback(self.core.path.clone()),
         };
         let bytes = self.checkpoint_call(kind, |session| session.capture_state(host))?;
         Ok(Checkpoint { owner, bytes })
@@ -931,6 +943,7 @@ impl LibretroSession {
         let kind = match &checkpoint.owner {
             Owner::Instance(id) if Rc::ptr_eq(id, &self.instance) => CheckpointKind::SameInstance,
             Owner::Binary(path) if *path == self.core.path => CheckpointKind::SameBinary,
+            Owner::Rollback(path) if *path == self.core.path => CheckpointKind::Rollback,
             _ => {
                 return Err(CoreError::SaveState(
                     "checkpoint belongs to another load or library",
@@ -947,12 +960,12 @@ impl LibretroSession {
         kind: CheckpointKind,
         call: impl FnOnce(&mut Self) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        self.env.quirks.check_checkpoint()?;
+        self.env.quirks.check_checkpoint(kind)?;
         self.env.state_context = kind as sys::retro_savestate_context;
         let result = call(self);
         self.env.state_context = sys::RETRO_SAVESTATE_CONTEXT_NORMAL;
         let value = result?;
-        self.env.quirks.check_checkpoint()?;
+        self.env.quirks.check_checkpoint(kind)?;
         if !self.env.context_queried {
             return Err(CoreError::SaveState(
                 "core did not query the savestate context",
@@ -965,7 +978,21 @@ impl LibretroSession {
     /// restore a checkpoint before resuming or persisting. The phase is a hint,
     /// not isolation from external side effects of a third-party core.
     pub fn step_speculative(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
-        self.env.phase = sys::RETRO_EXECUTION_PHASE_SPECULATIVE;
+        self.step_with_phase(host, sys::RETRO_EXECUTION_PHASE_SPECULATIVE)
+    }
+
+    /// Re-execute one previously retained frame after a rollback restore,
+    /// with corrected inputs. This replaces that frame; it is not speculative.
+    pub fn step_replay(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
+        self.step_with_phase(host, sys::RETRO_EXECUTION_PHASE_REPLAY)
+    }
+
+    fn step_with_phase(
+        &mut self,
+        host: &mut Host<'_>,
+        phase: sys::retro_execution_phase,
+    ) -> Result<Step, CoreError> {
+        self.env.phase = phase;
         let result = self.step(host);
         self.env.phase = sys::RETRO_EXECUTION_PHASE_RETAINED;
         result

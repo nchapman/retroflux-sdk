@@ -96,6 +96,17 @@ complete snapshot must fit 256 MiB. Use the same context, content, layouts,
 firmware, options and compatible build when restoring. `state_bytes_for` is
 zero for unavailable contexts. Do not feed temporary states to normal restore.
 
+For a `Deterministic` core with configuration restrictions, implement
+`Emulator::rollback_available(&self) -> bool` rather than duplicating guards
+in both codecs. For example, allow a cartridge with a clock only when time
+is emulated, or reject a display filter whose history isn't checkpointed.
+The default is true; this hook can only **restrict** support. False makes
+`state_bytes_for(Rollback)` zero and rejects both capture and restore before
+calling either codec. Local checkpoints and the fixed export capacity are
+unaffected. Start a new history after configuration changes; enabling emulated
+time cannot undo earlier wall time. Static frontend metadata cannot express
+per-load restrictions.
+
 ### Rollback encoding
 
 For the same checkpoint, compatible peers **must produce identical bytes**
@@ -145,13 +156,16 @@ covers all nonpersistent state.
 On import, generic `SaveState` always requests `Normal`. For trusted exports,
 `LibretroSession::capture_checkpoint` takes a `CheckpointKind` and returns
 an opaque token. `restore_checkpoint` checks the originating load
-(`SameInstance`) or mapped library (`SameBinary`). Keep content, options,
+(`SameInstance`) or mapped library (`SameBinary` and `Rollback`). Keep content, options,
 firmware, storage layout and AV mode matched. Both operations require
 persistent state support, reject incomplete states and require a context
 query during the transfer. This is stricter than the ABI; the importer
-doesn't provide single-session-only states or rollback. `step_speculative`
-sets the phase for one call, not an output mask. Discard predictions and
-don't flush saves until restore succeeds.
+doesn't provide single-session-only states. Rollback also rejects endian-
+and platform-dependent states. Only `CheckpointKind::Rollback` exposes
+`rollback_bytes()` for comparison; they can contain private saves. The
+importer doesn't accept external peer data. `step_speculative` and
+`step_replay` set the phase for one call, not an output mask. Never flush
+predictions to persistent storage.
 
 ### RetroArch compatibility
 
@@ -187,5 +201,6 @@ Eligibility does not tell you which context it actually requests:
 
 Before advertising deterministic support, run the native
 [corrected-input check](conformance.md#replay-corrected-inputs) on meaningful
-routes and verify the packaged export with real peers. Lab's export check and generated metadata
-don't verify rollback or network interoperability.
+routes, [test the compiled export](export-conformance.md#corrected-input-replay)
+and verify the packaged export with real peers. A local rollback check is
+not a test of network interoperability.
