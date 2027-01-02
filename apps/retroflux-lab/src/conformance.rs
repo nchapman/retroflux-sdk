@@ -67,6 +67,24 @@ pub(super) fn command() -> Command {
                 .help("Instead verify cheat replay in the recorded window; no observed change is inconclusive"),
         )
         .arg(
+            Arg::new("cheat-mailbox")
+                .long("cheat-mailbox")
+                .value_name("OFFSET")
+                .value_parser(value_parser!(usize))
+                .requires("cheat-entry")
+                .conflicts_with_all(["replay-input", "require-state", "require-save", "require-rtc", "require-checkpoints", "require-rollback", "require-live-ram"])
+                .help("Instead sample a diagnostic's system RAM byte after each cheat list (--frames per phase)"),
+        )
+        .arg(
+            Arg::new("cheat-entry")
+                .long("cheat-entry")
+                .value_name("CODE")
+                .action(ArgAction::Append)
+                .requires("cheat-mailbox")
+                .value_parser(clap::builder::NonEmptyStringValueParser::new())
+                .help("Enabled emulator entry in list order (repeatable; groups stay intact)"),
+        )
+        .arg(
             Arg::new("set-option")
                 .long("set-option")
                 .value_name("KEY=VALUE")
@@ -114,6 +132,19 @@ pub(super) fn command() -> Command {
 pub(super) fn run(args: &ArgMatches) -> AppResult<()> {
     if let Some(path) = args.get_one::<PathBuf>("replay-input") {
         println!("{}", recorded::check(args, path)?);
+        return Ok(());
+    }
+    if let Some(&offset) = args.get_one::<usize>("cheat-mailbox") {
+        let entries: Vec<_> = args
+            .get_many::<String>("cheat-entry")
+            .expect("required by clap")
+            .map(String::as_str)
+            .collect();
+        let frames = *args.get_one::<u32>("frames").expect("defaulted by clap");
+        let report = with_session(args, |session, probe| {
+            cheats::mailbox(session, probe, offset, &entries, frames)
+        })?;
+        println!("{report}");
         return Ok(());
     }
     let (mut report, transfer) = with_session(args, |session, probe| check(args, session, probe))?;

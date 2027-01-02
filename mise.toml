@@ -18,6 +18,10 @@ run = [
     "python3 -B tools/check_docs.py",
 ]
 
+[tasks."state:cheat-oracle"]
+description = "Compare generated guest-visible cheat effects with a pinned playback core"
+run = "python3 -B -m tools.frontend.cheat_oracle"
+
 [tasks."state:cheats"]
 description = "Measure pinned local database cheats on reviewed input windows"
 run = "python3 -B -m tools.frontend.cheats"

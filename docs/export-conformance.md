@@ -186,6 +186,18 @@ identities, window length, peer correction length and whether save or RTC
 bytes differ between the window endpoints. It doesn't assert that the
 candidate reached the reference's milestone or that storage survives exit.
 
+## Cheat mailbox
+
+For a trusted diagnostic cartridge, use `conformance --cheat-mailbox OFFSET`
+with one `--cheat-entry CODE` per enabled slot and `--frames N` per phase.
+Lab reads the zero-based system RAM byte after each phase: clean, full list,
+last entry alone (multiple entries only), then cleared. The guest runs
+continuously; clearing codes doesn't reverse earlier writes. Lab rebuilds
+slots from zero as [RetroArch does](https://github.com/libretro/RetroArch/blob/26292d0e9/cheat_manager.c),
+not by disabling individual slots. `passed` means Lab sampled the diagnostic;
+the [oracle runner](retroarch-pilots.md#cheat-oracle-diagnostics) checks
+`mailbox` against the cartridge's expected results.
+
 ## Recorded cheat effects
 
 Add `--cheat-code CODE` to `conformance --replay-input PATH --near FRAME`

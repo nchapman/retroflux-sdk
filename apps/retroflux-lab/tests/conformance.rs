@@ -142,6 +142,26 @@ fn recorded_window_corrects_a_real_input_edge_and_checks_the_retained_tail() {
 }
 
 #[test]
+fn cheat_mailbox_observes_clear_and_reapplication_in_list_order() {
+    let run = || diagnostic("state-context-checkpoints-cheat", 4);
+    let args = ["--cheat-mailbox", "0", "--cheat-entry", "block-A"];
+    assert_eq!(passed(run().args(args))["mailbox"], json!([0, 1, 0]));
+    // The diagnostic only enables block-A in slot zero. Removing the first
+    // entry needs to reindex the remaining entry, not just disable slot zero.
+    assert_eq!(
+        passed(run().args(["--cheat-entry", "unknown"]).args(args))["mailbox"],
+        json!([0, 0, 1, 0])
+    );
+    failed(run().args(["--cheat-mailbox", "0"]), "--cheat-entry");
+    failed(run().args(["--cheat-entry", "unknown"]), "--cheat-mailbox");
+    failed(
+        run().args(["--cheat-mailbox", "1", "--cheat-entry", "unknown"]),
+        "outside system RAM",
+    );
+    failed(run().args(args).arg("--require-state"), "--require-state");
+}
+
+#[test]
 fn recorded_cheat_counts_each_channel_and_verifies_replays() {
     let dir = support::TestDir::new("cheat");
     let input = dir.0.join("route.rfr");

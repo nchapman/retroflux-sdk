@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 
+from . import cheat_oracle
 from .__main__ import CASES, SMOKE
 from .cheats import CHANNELS, FAMILIES, GRAMMARS
 from .netplay import DIAGNOSTIC, controller_rom
@@ -199,12 +200,20 @@ def render(rows):
     recordings = {guest: Counter() for guest in GUESTS}
     cheats = {guest: Counter() for guest in GUESTS}
     snapshot = None
+    oracle_rows = {}
     seen, cores = set(), {}
     for row in rows:
         guest = row['guest']
         core = digest(row['core_sha256'])
         require(cores.setdefault(guest, core) == core)
         case = row.get('case', 'loopback')
+        if case == 'cheat-oracle':
+            require(row.keys() == {'guest', 'case', 'core_sha256', 'oracle_sha256', 'results'})
+            require(guest not in oracle_rows and digest(row['oracle_sha256']) == cheat_oracle.ORACLES[guest][1])
+            matches, differences, failures = cheat_oracle.compare(guest, row['results'])
+            oracle_rows[guest] = (f"| {guest.upper()} | {len(matches)}/{len(row['results'])} | "
+                                  f"{', '.join(differences) or 'none'} | {', '.join(failures) or 'none'} |")
+            continue
         if case == 'database-cheats':
             pin = digest(row['snapshot'])
             require(snapshot is None or snapshot == pin)
@@ -244,6 +253,11 @@ def render(rows):
         columns = (*CASES, 'missing-bios' if guest == 'psx' else 'smoke', 'loopback', 'recording', 'storage')
         values = [evidence.get(c, 'untested') for c in columns]
         lines.append('| ' + ' | '.join([guest.upper(), *values]) + ' |')
+    if oracle_rows:
+        lines += ['', 'Generated cheat diagnostics against pinned oracles (not database success rates).', '',
+                  '| Guest | Matched/total | Expected differences | Unexpected results |',
+                  '|---|---|---|---|']
+        lines.extend(oracle_rows[g] for g in GUESTS if g in oracle_rows)
     if snapshot:
         lines.extend(cheat_table(snapshot, cheats))
     return '\n'.join(lines)

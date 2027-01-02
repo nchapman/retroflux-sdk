@@ -7,6 +7,39 @@ use super::{
     json,
 };
 
+/// RetroArch rebuilds its enabled list instead of disabling individual slots.
+/// Report guest-written bytes, not state formats or host clocks, across cores.
+pub(super) fn mailbox(
+    session: &mut LibretroSession,
+    probe: &mut Probe,
+    offset: usize,
+    entries: &[&str],
+    frames: u32,
+) -> AppResult<Value> {
+    let mut samples = Vec::new();
+    let mut sample = |list: &[&str]| -> AppResult<()> {
+        session.clear_cheats(&mut probe.host())?;
+        for (index, code) in list.iter().enumerate() {
+            session.set_cheat(&mut probe.host(), index.try_into()?, true, code)?;
+        }
+        let mut counts = Counts::default();
+        for _ in 0..frames {
+            counts.add(probe.step(session, "cheat mailbox")?);
+        }
+        counts.require_output("cheat mailbox")?;
+        let ram = session.read_memory(&mut probe.host(), MemoryRegion::SystemRam)?;
+        samples.push(*ram.get(offset).ok_or("cheat mailbox outside system RAM")?);
+        Ok(())
+    };
+    sample(&[])?;
+    sample(entries)?;
+    if entries.len() > 1 {
+        sample(&entries[entries.len() - 1..])?;
+    }
+    sample(&[])?;
+    Ok(json!({"status": "passed", "core": session.core_name(), "mailbox": samples}))
+}
+
 pub(super) fn check(
     session: &mut LibretroSession,
     probe: &mut Probe,

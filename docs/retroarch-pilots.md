@@ -273,6 +273,36 @@ does not establish persistence coverage. A successful recovery check is not
 a reference comparison, an actual frontend gameplay run or a test of game-specific
 cheats. Keep the ports' own frozen acceptance and lifecycle gates.
 
+## Cheat oracle diagnostics
+
+Use trusted, standalone exports and the ports' pinned local playback libraries.
+The [runner](../tools/frontend/cheat_oracle.py) checks the reference SHA-256
+before loading it. Run once per guest (`nes`, `gb`, `gbc`), with the same
+release Lab as the recorded checks. No commercial content or database needed.
+
+```sh
+mise run state:cheat-oracle -- nes --core "$nes" --oracle "$FCEUMM" > nes-oracle.jsonl
+mise run state:matrix -- nes-oracle.jsonl nes-cheats.jsonl > matrix.md
+```
+
+The generated cartridge combines patched operands and RAM reads into one
+[guest-written byte](export-conformance.md#cheat-mailbox). The runner checks
+both cores against explicit expected bytes. The matrix counts a match only
+when both are correct **and** agree. Exit 1 means unexpected bytes (even
+if identical); exit 2 means the comparison could not run. Keep the JSONL
+local. These cases aren't estimates of database accuracy.
+
+- All three guests exercise a three-slot Game Genie list, comparison miss,
+  overlapping codes and grouped RAM writes. When the first code misses,
+  FCEUmm still reserves that address; Retroflux allows a later match.
+- NES overwrites `$0211` before reading it. Our frame-start write is lost;
+  FCEUmm substitutes the read. In a mixed group only Retroflux applies the
+  Genie patch following a zero-page write.
+- GB and GBC read WRAM via the normal address while GameShark targets its
+  echo (bank 3 on Color). Both cores see the writes with VBlank enabled.
+  With interrupts masked, only Retroflux writes. This checks whether a
+  write reaches the guest, not the exact cycle it occurs.
+
 ## Database cheats
 
 `state:cheats` runs the same reviewed routes and options through the **core**
