@@ -52,13 +52,50 @@ Synthetic addresses are not guest bus addresses. In particular, CGB bank
 selection and NES cartridge-specific nametable selection are not static CPU
 mappings. This partial map is **not** an achievement declaration.
 
-## Full frontend protocol (pending)
+## macOS frontend results
 
-This is a test plan, not a passing frontend result. Prefer an isolated Linux
-build of the same revision with dynamic cores, stdin commands, cheats, rewind
-and runahead. Verify the build flags. Disabling Cocoa in a stock Darwin CLI
-build at this revision leaves unresolved Apple display and companion symbols;
-the Cocoa build starts an application and window even with null drivers.
+Six launches passed on Apple Silicon with the signed [January 2, 2027 Metal
+nightly](https://buildbot.libretro.com/nightly/apple/osx/universal/2027-01-02_RetroArch_Metal.dmg),
+RetroArch `26292d0e9`, NES `3bbc45a` and GB `927fdb0`. Check the Git revision
+in the startup log: `VERSION` reports `1.22.2` for both this nightly and stable.
+This is a different build from the decoder probe above.
+
+| Guest | Map rows | Slot 1 file (bytes) | Counter: before rewind → after → replay (hex) |
+| --- | ---: | ---: | --- |
+| NES | 2 | 303 | `B9 → 7D → B9` |
+| DMG | 6 | 3561 | `BA → 7E → BA` |
+| CGB | 4 | 5948 | `BA → 7E → BA` |
+
+- **RAM and slots:** All three maps exposed writable system and video RAM,
+  not fallback space `core`. Each guest copied `5A` and `A5` through its CPU
+  mirror. After changing the mailbox and video RAM, loading slot 1 restored
+  the `5A` pair, the first video byte (`37` instead of `49`) and the saved
+  counter. Running 30 frames reproduced the earlier counter. The CPU then
+  copied a fresh `42` write.
+- **Rewind:** Separate launches ran 120 then 60 frames after warmup, reading
+  the counter at both points. `REWIND_SECONDS 1` reported 60 frames and
+  restored the first reading. Replaying 60 frames matched the second. Compare
+  deltas, not absolute startup counts. All six processes exited zero on `QUIT`.
+- **Not tested:** Cheat handling, runahead, preemptive frames, netplay,
+  graphics presentation and audio playback. Counter matches are not proof of
+  full-state or audiovisual parity.
+
+The generated cartridges used the mailbox loops above plus a one-byte
+interrupt counter (NES NMI at `$13`, GB VBlank at `$C103`). Their SHA-256s:
+
+```text
+6744afe9e64cde15c2996178dab568706fd20da238bc13c515d32ec696a35651  probe.nes
+c275201da0475ff2cc40601cd96c73dc184a03984ce67a1a6a51667e2d333938  probe.gb
+70412f6f2286821b613f9adc1ec5ce66ede202b2a67b1abdfd11ad0322937988  probe.gbc
+```
+
+## Full frontend protocol
+
+On macOS, copy the signed app to a disposable directory, put `portable.txt`
+next to `RetroArch.app` and invoke `RetroArch.app/Contents/MacOS/RetroArch`.
+Cocoa can open a window even with null drivers. The runs above blocked IP
+networking and access to the user's home. The null joypad driver fell back
+to SDL2; these diagnostics don't consume controller input.
 
 Use a new temporary working directory, HOME and XDG roots per launch, a clean
 environment, and explicitly isolated save, state, system and cheat directories.
@@ -68,6 +105,9 @@ and user overrides. Choose null video, audio, input and joypad drivers, enable
 `stdin_cmd_enable`, disable pause on focus loss and don't combine plain stdin
 with `--mcp-stdio`. Start with `retroarch -v -c ... -L ... ...`, keep stderr
 separate, bound replies and runtime, and require clean exit after `QUIT`.
+Set `quit_press_twice = "false"`. On this nightly, verbose logs also appear
+on stdout. Parse complete expected replies, not just lines: successful slot
+and rewind replies arrived without a trailing newline.
 See [the command table](https://github.com/libretro/RetroArch/blob/826f279e7aed41dce7687637e26ad0faf7920251/command.h#L1343-L1384).
 
 - **RAM:** use the mailbox programs in the C probe. `RUN_FRAMES 5`, then
