@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::{self, LocalKey, ThreadId};
 
 use retroflux_core::{Host, PixelFormat, Step};
-use retroflux_sdk::{AvInfo, Content, Emulator, NativeSession, Region};
+use retroflux_sdk::{AvInfo, Content, Emulator, ExportStateFormat, NativeSession, Region};
 
 use crate::{VideoGeometry, sys};
 
@@ -31,7 +31,6 @@ mod firmware;
 mod hardware;
 mod memory;
 mod metadata;
-mod states;
 mod subsystem;
 use callbacks::Callbacks;
 
@@ -81,7 +80,7 @@ enum Game<'a> {
 
 struct Machine<E> {
     queries: execution::Queries,
-    states: states::StateFormat,
+    states: ExportStateFormat,
     memory_map: memory::RegisteredMap,
     system: Observation,
     video: Observation,
@@ -115,7 +114,7 @@ impl<E: Emulator> Machine<E> {
             geometry,
             memory_map,
             queries: execution::Queries::default(),
-            states: states::StateFormat::default(),
+            states: ExportStateFormat::default(),
             last_pitch: Cell::new(None),
             session,
             #[cfg(feature = "oracle")]
@@ -738,7 +737,7 @@ impl<E: Emulator> Export<E> {
             state
                 .machine
                 .as_ref()
-                .map_or(0, |machine| machine.states.capacity)
+                .map_or(0, |machine| machine.states.capacity())
         })
     }
 
@@ -750,7 +749,7 @@ impl<E: Emulator> Export<E> {
             let Some(machine) = &mut state.machine else {
                 return false;
             };
-            let size = machine.states.capacity;
+            let size = machine.states.capacity();
             if data.is_null() || size == 0 || len < size || len > isize::MAX as usize {
                 return false;
             }
@@ -781,7 +780,7 @@ impl<E: Emulator> Export<E> {
             let Some(machine) = &mut state.machine else {
                 return false;
             };
-            if data.is_null() || machine.states.capacity == 0 || machine.session.is_shutdown() {
+            if data.is_null() || machine.states.capacity() == 0 || machine.session.is_shutdown() {
                 return false;
             }
             let context = machine.queries.state_context(&state.callbacks);

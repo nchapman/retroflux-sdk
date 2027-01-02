@@ -3,7 +3,9 @@
 
 use retroflux_core::{Button, Control, Host, InputSource, Rtc, SaveRam, SaveState, Session, Step};
 pub use retroflux_recording::Frame;
-use retroflux_sdk::{CoreError, Emulator, MemoryMap, NativeSession, VideoGeometry};
+use retroflux_sdk::{
+    CoreError, Emulator, ExportStateFormat, MemoryMap, NativeSession, StateContext, VideoGeometry,
+};
 
 use crate::capture::{Capture, Output};
 use crate::{Channel, Difference, check_memory_size, difference, native_memory};
@@ -347,8 +349,8 @@ where
         equal(self.frame, Channel::Rtc, bytes, &self.rtc()?)
     }
 
-    /// Require byte-identical machine images. Only one copy needs to be kept
-    /// for cross-restore, since each side produced exactly these bytes.
+    /// Require byte-identical machine images, checking the SDK export's
+    /// ordinary framing and padding separately. Returns raw machine bytes.
     pub fn checkpoint(&mut self) -> Result<Vec<u8>, Error>
     where
         S: SaveState,
@@ -361,12 +363,22 @@ where
             .export
             .capture_state(&mut self.right.host(&mut Frame::default()))
             .map_err(failed(self.frame, "export", "checkpoint"))?;
+        let format = ExportStateFormat::new(&self.native);
+        let b = if format.temporary() {
+            format.normal_machine(&b).ok_or_else(|| {
+                failed(self.frame, "export", "checkpoint")(
+                    "invalid Normal state framing or padding",
+                )
+            })?
+        } else {
+            b.as_slice()
+        };
         if a != b {
             return Err(Error::State {
                 frame: self.frame,
                 offset: a
                     .iter()
-                    .zip(&b)
+                    .zip(b)
                     .position(|(x, y)| x != y)
                     .unwrap_or(a.len().min(b.len())),
                 native_len: a.len(),
@@ -376,18 +388,37 @@ where
         Ok(a)
     }
 
+    fn export_state<'a>(&self, machine: &'a [u8]) -> Result<std::borrow::Cow<'a, [u8]>, Error> {
+        let format = ExportStateFormat::new(&self.native);
+        if !format.temporary() {
+            return Ok(machine.into());
+        }
+        if machine.len() != self.native.state_bytes() {
+            return Err(failed(self.frame, "native", "restore state")(
+                "wrong machine state size",
+            ));
+        }
+        let mut bytes = vec![0; format.capacity()];
+        let payload = format
+            .output(StateContext::Normal, &mut bytes)
+            .expect("exact capacity");
+        payload[..machine.len()].copy_from_slice(machine);
+        Ok(bytes.into())
+    }
+
     /// Restore a matching checkpoint through both session APIs. Does not
     /// restore battery or RTC: check their live values separately.
     pub fn restore(&mut self, bytes: &[u8]) -> Result<(), Error>
     where
         S: SaveState,
     {
+        let exported = self.export_state(bytes)?;
         self.begin();
         self.native
             .restore_state(&mut self.left.host(&mut Frame::default()), bytes)
             .map_err(failed(self.frame, "native", "restore state"))?;
         self.export
-            .restore_state(&mut self.right.host(&mut Frame::default()), bytes)
+            .restore_state(&mut self.right.host(&mut Frame::default()), &exported)
             .map_err(failed(self.frame, "export", "restore state"))?;
         self.finish()?;
         Ok(())
@@ -456,9 +487,10 @@ where
                 "accepted corrupt state",
             ));
         }
+        let exported = self.export_state(&damaged)?;
         match self
             .export
-            .restore_state(&mut self.right.host(&mut Frame::default()), &damaged)
+            .restore_state(&mut self.right.host(&mut Frame::default()), &exported)
         {
             Ok(()) => {
                 return Err(failed(self.frame, "export", "reject state")(

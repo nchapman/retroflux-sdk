@@ -23,7 +23,7 @@ an assertion that every frontend offers the same controls.
 | [Disc control](sdk-discs.md) | Switch existing images, read metadata | Optional drive and playlist edits | Extended table, legacy fallback |
 | Performance | Provides callbacks and records hints | Optional level, not perf counters | Publishes level |
 | [Live memory and achievements](sdk-memory.md) | Records declarations, no maps or service | Live views, descriptors and explicit policy | Publishes maps and declarations |
-| [Execution](sdk-execution.md) | Retained playback, ordinary states | Phase, A/V, timing, temporary states | Queries host intent and serialization context |
+| [Execution](sdk-execution.md) | Retained or speculative steps, ordinary states, explicit local checkpoints | Phase, A/V, timing, temporary states | Queries host intent and serialization context |
 | [Subsystems](sdk-subsystems.md) | [Headless launch](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/frontend-subsystems.md) | Multi-slot loads and independent storage | Publishes declarations and loads special content |
 | Cheats | No host controls | Indexed codes and reset | Forwards both ABI calls |
 

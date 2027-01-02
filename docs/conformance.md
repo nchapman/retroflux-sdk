@@ -135,6 +135,16 @@ without `.memory(...)`. `Save` and `Rtc` still refer to the ordinary host region
   Add `.with_state()` for byte comparisons at the rewind and throughout replay.
   For example, `checks.restore_with_newer_persistence(10, 30)?;`
   tests that restoring frame 10 keeps frame 30's persistence.
+- `runahead(at, predicted)` checks temporary snapshots for `Serialized` and
+  `Deterministic` cores. For example, `checks.runahead(10, &route[10..12])?;`
+  saves a `SameInstance` checkpoint after ten inputs, runs two `Speculative`
+  steps and discards their output and state. A speculative shutdown ends only
+  that branch. Predictions must be nonempty but need not differ from or fit
+  the remaining route. Unless portability is `SameSession`, a separate run
+  restores a `SameBinary` checkpoint into a fresh load. Both checks compare
+  selected views and all storage immediately, without a separate storage copy,
+  then compare the remaining route as ordinary **retained** steps, not corrected
+  replay. Neither requires canonical checkpoint bytes.
 - `rollback(at, predicted)` checks a [corrected input window](#replay-corrected-inputs)
   against a clean run, including deterministic rollback state.
 - `observed(&mut observer)` uses `step_observed` on the candidate and normal

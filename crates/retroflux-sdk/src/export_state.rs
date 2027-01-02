@@ -1,20 +1,22 @@
 //! A fixed ABI size doesn't identify the encoding. In particular, ordinary
 //! disk saves must never supply the persistence suffix for a rollback restore.
+use crate::{Emulator, NativeSession, StateContext};
 use retroflux_core::MAX_STATE_BYTES;
-use retroflux_sdk::{Emulator, NativeSession, StateContext};
 
 const MAGIC: &[u8] = b"RFXSTATE";
 const VERSION: u8 = 1;
 
+/// Fixed-size export envelope shared by the ABI bridge and native parity tests.
+/// Construct from the matching native load, not from untrusted state headers.
 #[derive(Default)]
-pub(super) struct StateFormat {
-    pub capacity: usize,
+pub struct ExportStateFormat {
+    capacity: usize,
     machine: usize,
     // Empty for ordinary-only cores, which retain their original wire format.
     layout: Vec<u8>,
 }
 
-impl StateFormat {
+impl ExportStateFormat {
     pub fn new<E: Emulator>(session: &NativeSession<E>) -> Self {
         let machine = session.state_bytes();
         let mut format = Self {
@@ -46,11 +48,33 @@ impl StateFormat {
         format
     }
 
+    /// Byte count returned by the export, including any header and storage reservation.
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Whether the format can distinguish temporary snapshots from disk states.
     pub fn temporary(&self) -> bool {
         !self.layout.is_empty()
     }
 
+    /// Check the complete layout, Normal tag and zero padding of a current
+    /// export capture. Legacy raw states are accepted only by the restore path.
+    pub fn normal_machine<'a>(&self, bytes: &'a [u8]) -> Option<&'a [u8]> {
+        if bytes.len() != self.capacity {
+            return None;
+        }
+        let payload = self.input(StateContext::Normal, bytes)?;
+        let (machine, padding) = payload.split_at(self.machine);
+        padding.iter().all(|&byte| byte == 0).then_some(machine)
+    }
+
+    /// Write the matching header and return the payload area in a zeroed
+    /// buffer. Use only the first `session.state_bytes_for(context)` bytes.
     pub fn output<'a>(&self, context: StateContext, bytes: &'a mut [u8]) -> Option<&'a mut [u8]> {
+        if bytes.len() != self.capacity || self.capacity == 0 {
+            return None;
+        }
         if !self.temporary() {
             return (context == StateContext::Normal).then_some(bytes);
         }
@@ -61,10 +85,15 @@ impl StateFormat {
     }
 
     pub fn accepts_size(&self, len: usize) -> bool {
-        len == self.capacity || len == self.machine
+        len != 0 && (len == self.capacity || len == self.machine)
     }
 
+    /// Validate a restore envelope, accepting legacy raw machine states only
+    /// for ordinary saves. The returned payload can include unused padding.
     pub fn input<'a>(&self, context: StateContext, bytes: &'a [u8]) -> Option<&'a [u8]> {
+        if !self.accepts_size(bytes.len()) {
+            return None;
+        }
         if bytes.len() == self.machine {
             // Legacy raw machine states predate temporary contexts. Don't
             // interpret a truncated framed snapshot as a legacy machine.

@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::rc::Rc;
+
+use retroflux_libretro_sys as sys;
 
 use retroflux_core::{AudioBuffer, Host, MAX_STATE_BYTES, Rtc, SaveRam, SaveState, Session, Step};
 use retroflux_libretro_sys::{
@@ -15,6 +18,30 @@ use super::environment::Environment;
 use super::{CoreOption, CoreOptionCategory, LibretroCore, Subsystem, SubsystemMemory};
 use crate::content::Content;
 use crate::{CoreError, ReadSeek};
+
+/// Temporary state guarantees for context-aware cores. Neither kind is a disk save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum CheckpointKind {
+    /// May refer to resources of this exact load.
+    SameInstance = sys::RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE,
+    /// May be restored on another load of this mapped library.
+    SameBinary = sys::RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY,
+}
+
+/// An in-process snapshot, restored only through [`LibretroSession::restore_checkpoint`].
+/// The payload is intentionally opaque: it can contain pointers or overwrite saves.
+pub struct Checkpoint {
+    owner: Owner,
+    bytes: Vec<u8>,
+}
+
+enum Owner {
+    Instance(Rc<()>),
+    // The canonical cache key identifies the pinned mapping for the life of
+    // this process, even if the file is replaced (LibretroCore::open_reusable).
+    Binary(PathBuf),
+}
 
 /// Standard libretro memory blocks available for observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +72,7 @@ pub struct Directories {
 /// but cannot forward teardown AV or input callbacks to a borrowed host.
 pub struct LibretroSession {
     core: LibretroCore,
+    instance: Rc<()>,
     env: Environment,
     content: Vec<Option<Content>>,
     subsystem: Option<usize>,
@@ -111,7 +139,10 @@ impl LibretroCore {
         options: BTreeMap<String, String>,
     ) -> Result<LibretroSession, CoreError> {
         let mut env = Environment::new(directories, options)?;
-        env.path = self.path.clone();
+        env.path = self
+            .path
+            .to_str()
+            .and_then(|s| std::ffi::CString::new(s).ok());
         #[cfg(vulkan_host)]
         {
             env.api = self.api;
@@ -123,6 +154,7 @@ impl LibretroCore {
         env.report = self.observer.map(|_| Default::default());
         let mut session = LibretroSession {
             core: self,
+            instance: Rc::new(()),
             env,
             content: Vec::new(),
             subsystem: None,
@@ -872,6 +904,73 @@ impl LibretroSession {
         Ok(supported)
     }
 
+    /// Request a complete, temporary snapshot from a context-aware export.
+    /// Like ordinary states, this requires support for persistent serialization;
+    /// additionally rejects INCOMPLETE and cores that ignore the context query.
+    /// The caller must keep content, options, firmware and AV mode matched.
+    pub fn capture_checkpoint(
+        &mut self,
+        host: &mut Host<'_>,
+        kind: CheckpointKind,
+    ) -> Result<Checkpoint, CoreError> {
+        let owner = match kind {
+            CheckpointKind::SameInstance => Owner::Instance(self.instance.clone()),
+            CheckpointKind::SameBinary => Owner::Binary(self.core.path.clone()),
+        };
+        let bytes = self.checkpoint_call(kind, |session| session.capture_state(host))?;
+        Ok(Checkpoint { owner, bytes })
+    }
+
+    /// Restore the machine **and** its checkpointed persistence. A failed
+    /// restore may have mutated the core; do not publish storage after failure.
+    pub fn restore_checkpoint(
+        &mut self,
+        host: &mut Host<'_>,
+        checkpoint: &Checkpoint,
+    ) -> Result<(), CoreError> {
+        let kind = match &checkpoint.owner {
+            Owner::Instance(id) if Rc::ptr_eq(id, &self.instance) => CheckpointKind::SameInstance,
+            Owner::Binary(path) if *path == self.core.path => CheckpointKind::SameBinary,
+            _ => {
+                return Err(CoreError::SaveState(
+                    "checkpoint belongs to another load or library",
+                ));
+            }
+        };
+        self.checkpoint_call(kind, |session| {
+            session.restore_state(host, &checkpoint.bytes)
+        })
+    }
+
+    fn checkpoint_call<T>(
+        &mut self,
+        kind: CheckpointKind,
+        call: impl FnOnce(&mut Self) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        self.env.quirks.check_checkpoint()?;
+        self.env.state_context = kind as sys::retro_savestate_context;
+        let result = call(self);
+        self.env.state_context = sys::RETRO_SAVESTATE_CONTEXT_NORMAL;
+        let value = result?;
+        self.env.quirks.check_checkpoint()?;
+        if !self.env.context_queried {
+            return Err(CoreError::SaveState(
+                "core did not query the savestate context",
+            ));
+        }
+        Ok(value)
+    }
+
+    /// Run one disposable frame. Still forwards output: use scratch sinks and
+    /// restore a checkpoint before resuming or persisting. The phase is a hint,
+    /// not isolation from external side effects of a third-party core.
+    pub fn step_speculative(&mut self, host: &mut Host<'_>) -> Result<Step, CoreError> {
+        self.env.phase = sys::RETRO_EXECUTION_PHASE_SPECULATIVE;
+        let result = self.step(host);
+        self.env.phase = sys::RETRO_EXECUTION_PHASE_RETAINED;
+        result
+    }
+
     fn invalidate_video(&mut self) -> Result<(), CoreError> {
         self.env.has_video = false;
         self.drain_video()?;
@@ -1202,6 +1301,7 @@ impl LibretroSession {
     fn serialize(&mut self, host: &mut Host<'_>, state: State) -> Result<Vec<u8>, CoreError> {
         let size = self.state_size(host, state)?;
         let mut bytes = vec![0; size];
+        self.env.context_queried = false;
         let saved = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: The initialized output spans exactly the freshly queried size
             // and is exclusively writable for this synchronous call.
@@ -1223,6 +1323,7 @@ impl LibretroSession {
         // read from another session. Pass the bounded payload unchanged.
         self.state_size(host, State::Active)?;
         self.invalidate_video()?;
+        self.env.context_queried = false;
         let restored = invoke(&mut self.env, Some(host), false, || {
             // SAFETY: Input remains readable for the call. Pass its actual length,
             // not the current capture size. The core validates the saved format.

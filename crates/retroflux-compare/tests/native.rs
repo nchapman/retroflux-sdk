@@ -29,7 +29,7 @@ fn replay_with(content: Option<&[u8]>, single_pad: bool) -> Replay {
 }
 
 // Distinct emulator types use different pixel formats and audio batching.
-struct Machine<const PACKED: bool, const REQUIRED: bool = false> {
+struct Machine<const PACKED: bool, const REQUIRED: bool = false, const TEMPORARY: bool = false> {
     behavior: String,
     ram: [u8; 2],
     fps: f64,
@@ -38,7 +38,14 @@ struct Machine<const PACKED: bool, const REQUIRED: bool = false> {
 type Reference = Machine<false>;
 type Candidate = Machine<true>;
 
-impl<const PACKED: bool, const REQUIRED: bool> Emulator for Machine<PACKED, REQUIRED> {
+impl<const PACKED: bool, const REQUIRED: bool, const TEMPORARY: bool> Emulator
+    for Machine<PACKED, REQUIRED, TEMPORARY>
+{
+    const STATE_SUPPORT: retroflux_sdk::StateSupport = if TEMPORARY {
+        retroflux_sdk::StateSupport::Serialized
+    } else {
+        retroflux_sdk::StateSupport::Basic
+    };
     const FIRMWARE: &'static [FirmwareRequirement] = &[FirmwareRequirement {
         required: REQUIRED,
         ..FirmwareRequirement::required("boot.bin", 1)
@@ -706,6 +713,54 @@ mod parity {
         assert_eq!(bytes, [0, 0]);
         pair.step(input(1))?;
         assert_eq!(pair.frame(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_compares_the_machine_and_verifies_normal_export_framing() -> Result<(), Error> {
+        use retroflux_sdk::{
+            CoreError,
+            host::{Host, SaveState, Session},
+        };
+        struct Export(Vec<u8>);
+        impl Session for Export {
+            type Error = CoreError;
+            fn step(&mut self, _: &mut Host<'_>) -> Result<Step, CoreError> {
+                unreachable!()
+            }
+        }
+        impl SaveState for Export {
+            fn capture_state(&mut self, _: &mut Host<'_>) -> Result<Vec<u8>, CoreError> {
+                Ok(self.0.clone())
+            }
+            fn restore_state(&mut self, _: &mut Host<'_>, bytes: &[u8]) -> Result<(), CoreError> {
+                assert_eq!(bytes, self.0);
+                Ok(())
+            }
+        }
+        let native =
+            NativeSession::<super::Machine<false, false, true>>::load(Content::None).unwrap();
+        let av = native.av_info();
+        // v1, two machine bytes, one save byte, one RTC byte, Normal.
+        let mut state = b"RFXSTATE\x01\0\0\0\x02\0\0\0\x01\0\0\0\x01\0".to_vec();
+        state.extend([0; 4]);
+        let mut pair = Parity::start(native, |host| {
+            assert!(host.av.configure(av));
+            Ok(Export(state))
+        })?;
+        let machine = pair.checkpoint()?;
+        assert_eq!(machine, [0, 0]);
+        pair.restore(&machine)?;
+        for index in [0, 16, 21, 24] {
+            pair.export.0[index] ^= 1;
+            assert!(pair.checkpoint().is_err(), "invalid envelope byte {index}");
+            pair.export.0[index] ^= 1;
+        }
+        pair.export.0[23] = 42;
+        assert!(matches!(
+            pair.checkpoint(),
+            Err(Error::State { offset: 1, .. })
+        ));
         Ok(())
     }
 

@@ -20,7 +20,11 @@ const MODE: AvInfo = AvInfo {
 
 // Choose faults through content so every load in a check runs the same implementation.
 type Counter = TestCounter<false>;
-struct TestCounter<const REQUIRED: bool, const DETERMINISTIC: bool = true> {
+struct TestCounter<
+    const REQUIRED: bool,
+    const PORTABLE: bool = true,
+    const SERIALIZED: bool = false,
+> {
     fault: Vec<u8>,
     ticks: u8,
     live: Option<LiveMemory>,
@@ -28,18 +32,20 @@ struct TestCounter<const REQUIRED: bool, const DETERMINISTIC: bool = true> {
     pending: bool,
 }
 
-impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
-    for TestCounter<REQUIRED, DETERMINISTIC>
+impl<const REQUIRED: bool, const PORTABLE: bool, const SERIALIZED: bool> Emulator
+    for TestCounter<REQUIRED, PORTABLE, SERIALIZED>
 {
     const VIDEO: retroflux_sdk::Video = retroflux_sdk::Renderers::<()>::new()
         .or_pixels(retroflux_sdk::PixelFormat::Rgb565)
         .video();
-    const STATE_SUPPORT: StateSupport = if DETERMINISTIC {
+    const STATE_SUPPORT: StateSupport = if SERIALIZED {
+        StateSupport::Serialized
+    } else if PORTABLE {
         StateSupport::Deterministic
     } else {
         StateSupport::Basic
     };
-    const STATE_PORTABILITY: StatePortability = if DETERMINISTIC {
+    const STATE_PORTABILITY: StatePortability = if PORTABLE {
         StatePortability::Portable
     } else {
         StatePortability::SameSession
@@ -116,6 +122,12 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
         if self.fault == b"input" {
             self.ticks += frame.joypad(0).0.to_le_bytes()[0];
         }
+        if self.fault == b"speculation" && frame.joypad(0).0 == 0 {
+            assert_eq!(frame.execution().phase, ExecutionPhase::Speculative);
+            if self.ticks == 3 {
+                return Err("second speculative step".into());
+            }
+        }
         if self.fault == b"stop prediction" && frame.joypad(0).0 == 0 {
             return Ok(Step::Shutdown);
         }
@@ -130,7 +142,7 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
             match self.fault.as_slice() {
                 b"late save" => save.set(0),
                 b"late rtc" => rtc.set(0),
-                b"late audio" => frame.write_audio_pairs(&[[1, 1]])?,
+                b"late audio" | b"fresh audio" => frame.write_audio_pairs(&[[1, 1]])?,
                 _ => (),
             }
         }
@@ -202,6 +214,10 @@ impl<const REQUIRED: bool, const DETERMINISTIC: bool> Emulator
         if context == StateContext::Rollback && self.fault == b"big endian" {
             self.ticks = u16::from_be_bytes(bytes.try_into()?).try_into()?;
             return Ok(());
+        }
+        if context == StateContext::SameBinary && self.fault == b"fresh audio" {
+            assert_eq!(self.ticks, 0);
+            self.pending = true;
         }
         let result = self.unserialize(bytes);
         if result.is_err() && context == StateContext::Normal && self.fault == b"broken normal hook"
@@ -472,6 +488,69 @@ fn rewind_keeps_newer_host_storage_and_replays_from_the_old_boundary() -> Result
         );
     }
     Ok(())
+}
+
+#[test]
+fn runahead_discards_speculation_and_resumes_retained_inputs() -> Result<(), CoreError> {
+    let predicted = [Frame::default(); 2];
+    checks(b"input")
+        .memory(&[Channel::System])
+        .runahead(1, &predicted)?;
+    checks(b"replay audio").runahead(1, &predicted)?;
+    checks(b"stop prediction").runahead(1, &predicted)?;
+    fails(
+        checks(b"speculation").runahead(1, &predicted),
+        "prediction frame 3: second speculative step",
+    );
+    fails(
+        checks(b"late rtc").runahead(1, &predicted),
+        "frame 3: Rtc: offset",
+    );
+    fails(
+        checks(b"fresh audio").runahead(1, &predicted),
+        "SameBinary frame 3: Audio:",
+    );
+    Ok(())
+}
+
+#[test]
+fn runahead_accepts_noncanonical_states_and_respects_portability() -> Result<(), CoreError> {
+    let route = [Frame::default(); 3];
+    let portable =
+        Checks::<TestCounter<false, true, true>>::new(Content::Bytes(b"unwritten zero"), &route);
+    portable.runahead(0, &route)?;
+    let local = Checks::<TestCounter<false, false, true>>::new(Content::None, &route);
+    local.runahead(2, &route)?;
+    fails(
+        Checks::<TestCounter<false, false>>::new(Content::None, &route).runahead(1, &route),
+        "Serialized",
+    );
+    fails(checks(b"").runahead(1, &[]), "nonempty");
+    fails(checks(b"").runahead(3, &route), "at least one input");
+    Ok(())
+}
+
+#[test]
+fn runahead_checks_prediction_views_mode_and_restored_memory_before_resuming() {
+    let predicted = [Frame::default()];
+    fails(
+        live_checks(b"prediction").runahead(1, &predicted),
+        "prediction frame 2: Vram live allocation changed",
+    );
+    fails(
+        live_checks(b"restore").runahead(1, &predicted),
+        "Vram live allocation changed",
+    );
+    fails(
+        checks(b"dynamic AV").runahead(1, &predicted),
+        "prediction ended in an incompatible AV mode",
+    );
+    fails(
+        checks(b"ignore state")
+            .memory(&[Channel::System])
+            .runahead(1, &predicted),
+        "SameInstance frame 1 checkpoint: System:",
+    );
 }
 
 #[test]

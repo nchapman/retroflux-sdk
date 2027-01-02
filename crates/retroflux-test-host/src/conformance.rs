@@ -113,6 +113,31 @@ impl<'a, E: Emulator> Checks<'a, E> {
         self.run("restore", Some((at, Change::Restore)), Machine::step)
     }
 
+    /// Discard a nonempty speculative window in place, then separately test
+    /// a fresh-load transfer unless states are session-local. Both resume the
+    /// ordinary route at `at`. Requires serialized or deterministic states.
+    pub fn runahead(&self, at: usize, predicted: &[Frame]) -> Result<(), CoreError> {
+        if E::STATE_SUPPORT == StateSupport::Basic {
+            return Err("runahead: requires StateSupport::Serialized or Deterministic".into());
+        }
+        if predicted.is_empty() {
+            return Err("runahead: need a nonempty prediction".into());
+        }
+        self.run(
+            "runahead SameInstance",
+            Some((at, Change::Speculate(predicted))),
+            Machine::step,
+        )?;
+        if E::STATE_PORTABILITY != StatePortability::SameSession {
+            self.run(
+                "runahead SameBinary",
+                Some((at, Change::Transfer)),
+                Machine::step,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Run `predicted` after `at` inputs, then restore the other session's
     /// rollback checkpoint and replay that window with the route's inputs.
     /// Require deterministic rollback bytes even without `.with_state()`.
@@ -289,7 +314,9 @@ impl<'a, E: Emulator> Checks<'a, E> {
             {
                 self.change(at, action, &mut left, &mut right)
                     .map_err(|e| match action {
-                        Change::Rollback { .. } => format!("{name} frame {frame} checkpoint: {e}"),
+                        Change::Rollback { .. } | Change::Speculate(_) | Change::Transfer => {
+                            format!("{name} frame {frame} checkpoint: {e}")
+                        }
                         _ => format!("{name} frame {frame} during {action:?}: {e}"),
                     })?;
             }
@@ -305,6 +332,23 @@ impl<'a, E: Emulator> Checks<'a, E> {
         right: &mut Machine<E>,
     ) -> Result<(), CoreError> {
         match action {
+            Change::Speculate(predicted) => {
+                let state = right.state_for(StateContext::SameInstance, 0)?;
+                right.predict(at, predicted, ExecutionPhase::Speculative)?;
+                right.check_restore_mode(left, "prediction ended in")?;
+                right
+                    .session
+                    .unserialize_for(StateContext::SameInstance, &state)?;
+            }
+            Change::Transfer => {
+                let state = right.state_for(StateContext::SameBinary, 0)?;
+                let mut fresh = Machine::load(self)?;
+                fresh.check_restore_mode(right, "fresh load has")?;
+                fresh
+                    .session
+                    .unserialize_for(StateContext::SameBinary, &state)?;
+                *right = fresh;
+            }
             Change::Rollback {
                 predicted,
                 checkpoint,
@@ -313,25 +357,7 @@ impl<'a, E: Emulator> Checks<'a, E> {
                 if let Some(peer) = checkpoint {
                     equal_state(&local, peer).map_err(|e| format!("peer {e}"))?;
                 }
-                // Discard predicted presentations, including the image a repeat would use.
-                let mut capture = right.capture.clone();
-                for (i, mut input) in predicted.iter().copied().enumerate() {
-                    let frame = at + i + 1;
-                    capture.begin();
-                    right
-                        .session
-                        .step(&mut capture.host(&mut input))
-                        .map_err(|e| format!("prediction frame {frame}: {e}"))?;
-                    right
-                        .verify_views()
-                        .map_err(|e| format!("prediction frame {frame}: {e}"))?;
-                    capture
-                        .finish()
-                        .map_err(|e| format!("prediction frame {frame}: {e}"))?;
-                    if right.session.is_shutdown() {
-                        return Err(format!("shutdown at prediction frame {frame}").into());
-                    }
-                }
+                right.predict(at, predicted, ExecutionPhase::Retained)?;
                 right.check_restore_mode(left, "prediction ended in")?;
                 right
                     .session
@@ -427,6 +453,8 @@ impl<'a, E: Emulator> Checks<'a, E> {
 
 #[derive(Clone, Copy, Debug)]
 enum Change<'a> {
+    Speculate(&'a [Frame]),
+    Transfer,
     Rollback {
         predicted: &'a [Frame],
         checkpoint: Option<&'a [u8]>,
@@ -465,6 +493,41 @@ impl<E: Emulator> Machine<E> {
 
     fn step(&mut self, input: &mut Frame, _: usize) -> Result<Step, CoreError> {
         self.session.step(&mut self.capture.host(input))
+    }
+
+    fn predict(
+        &mut self,
+        at: usize,
+        predicted: &[Frame],
+        phase: ExecutionPhase,
+    ) -> Result<(), CoreError> {
+        // Discard predicted presentations, including the image a repeat would use.
+        let mut capture = self.capture.clone();
+        for (i, mut input) in predicted.iter().copied().enumerate() {
+            let frame = at + i + 1;
+            let context = |e: CoreError| format!("prediction frame {frame}: {e}");
+            capture.begin();
+            let step = self
+                .session
+                .step_in(
+                    &mut capture.host(&mut input),
+                    Execution {
+                        phase,
+                        ..Execution::default()
+                    },
+                )
+                .map_err(context)?;
+            self.verify_views().map_err(context)?;
+            capture.finish().map_err(|e| context(e.into()))?;
+            if self.session.is_shutdown() {
+                return Err(format!("shutdown at prediction frame {frame}").into());
+            }
+            // A speculative shutdown ends only the discarded branch.
+            if step == Step::Shutdown {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn verify_views(&self) -> Result<(), CoreError> {

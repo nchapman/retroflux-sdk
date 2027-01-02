@@ -59,8 +59,9 @@ phase reporting cannot provide reliable replay effect suppression.
 
 ## Choose the guarantee, not just a buffer size
 
-Use the same level in `Emulator::STATE_SUPPORT` and the port's
-[`savestate_features` declaration](export-conformance.md#generate-retroarch-metadata).
+Set `Emulator::STATE_SUPPORT` to the strongest contract the core meets.
+The [`savestate_features` declaration](export-conformance.md#generate-retroarch-metadata)
+can be more conservative pending real frontend verification, never stronger.
 A zero `state_bytes()` always means unsupported.
 
 | `StateSupport` | Native contexts | Contract |
@@ -121,7 +122,7 @@ The [libretro ABI](../crates/retroflux-libretro-sys/libretro.h#L10013-L10043)
 forbids growing `retro_serialize_size` after load. The exporter reserves the
 largest layout throughout the load. For loads with temporary states it adds
 a versioned header identifying the context, machine size and storage layout.
-The header's multi-byte fields are big-endian. The [exporter](../crates/retroflux-libretro-export/src/ffi/states.rs)
+The header's multi-byte fields are big-endian. The [shared export format](../crates/retroflux-sdk/src/export_state.rs)
 does not convert the machine payload or storage. See the [little-endian example](../crates/retroflux-libretro-export/tests/execution.rs).
 Ordinary captures zero-fill unused space. The exporter rejects a mismatched
 header before calling the core. Native snapshots don't have this wrapper.
@@ -131,7 +132,33 @@ Unpadded machine states are accepted only as ordinary saves, unless
 indistinguishable from a truncated header for this layout. Padded snapshots
 require a valid header.
 
+### Test local checkpoints before enabling frontend features
+
+For a diagnostic that writes battery RAM or RTC, pair
+[`Checks::restore_with_newer_persistence` and `Checks::runahead`](conformance.md)
+on the same route. The former catches accidental loss of newer saves; the
+latter catches leakage of predicted writes. Then check the compiled export
+with [`--require-checkpoints`](export-conformance.md#temporary-checkpoints).
+No custom serialization hooks are needed if the machine encoding already
+covers all nonpersistent state.
+
+On import, generic `SaveState` always requests `Normal`. For trusted exports,
+`LibretroSession::capture_checkpoint` takes a `CheckpointKind` and returns
+an opaque token. `restore_checkpoint` checks the originating load
+(`SameInstance`) or mapped library (`SameBinary`). Keep content, options,
+firmware, storage layout and AV mode matched. Both operations require
+persistent state support, reject incomplete states and require a context
+query during the transfer. This is stricter than the ABI; the importer
+doesn't provide single-session-only states or rollback. `step_speculative`
+sets the phase for one call, not an output mask. Discard predictions and
+don't flush saves until restore succeeds.
+
 ### RetroArch compatibility
+
+RetroArch at `826f279` [queries phase and context separately](https://github.com/libretro/RetroArch/blob/826f279e7aed41dce7687637e26ad0faf7920251/runloop.c#L4754-L4782).
+Its [choice of special context](https://github.com/libretro/RetroArch/blob/826f279e7aed41dce7687637e26ad0faf7920251/runloop.c#L13103-L13130)
+depends on the active feature and availability of a second instance, not on
+whether the current frame submits audio or video.
 
 Retroflux deliberately accepts more encodings than the
 [libretro header](../crates/retroflux-libretro-sys/libretro.h#L7815-L7827),
@@ -160,6 +187,5 @@ Eligibility does not tell you which context it actually requests:
 
 Before advertising deterministic support, run the native
 [corrected-input check](conformance.md#replay-corrected-inputs) on meaningful
-routes and verify the packaged export with real peers. The SDK's libretro
-importer requests ordinary states. Lab's export check and generated metadata
+routes and verify the packaged export with real peers. Lab's export check and generated metadata
 don't verify rollback or network interoperability.

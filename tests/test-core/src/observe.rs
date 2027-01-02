@@ -51,6 +51,9 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "state-video-drift"
             | "state-audio-drift"
             | "state-context"
+            | "state-context-checkpoints"
+            | "state-context-checkpoints-leak"
+            | "state-context-checkpoints-fresh"
             | "state-context-fast"
             | "state-context-resize"
             | "state-context-static"
@@ -214,6 +217,10 @@ impl Core {
                 self.observation.rgb565
             ));
         }
+        if self.scenario.starts_with("state-context-checkpoints") {
+            super::SAVE_RAM.with(|ram| ram[0].set(0));
+            super::RTC.with(|rtc| rtc[0].set(42));
+        }
         // Only a playlist core has a first disc other than zero.
         self.frame = self.observation.first_disc;
         self.observation.previous_frame = false;
@@ -225,6 +232,11 @@ impl Core {
 
     pub(super) fn observe_frame(&mut self) {
         trace(&format!("run frame={}", self.frame));
+        if self.scenario.starts_with("state-context-checkpoints") {
+            let mut phase = u32::MAX;
+            self.request(GET_EXECUTION_PHASE, &mut phase);
+            trace(&format!("phase={phase}"));
+        }
         POLL.get().unwrap()();
         trace("poll");
         let input = |port, device, index, id| {
@@ -411,6 +423,11 @@ extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
             && !data.is_null()
             && size >= size_of::<State>();
         if accepted {
+            if core.scenario.starts_with("state-context-checkpoints") {
+                let mut context = 0u32;
+                core.request(GET_SAVESTATE_CONTEXT, &mut context);
+                trace(&format!("checkpoint capture={context}"));
+            }
             // SAFETY: The frontend lends size writable bytes. State has alignment 1.
             unsafe { data.cast::<State>().write(core.frame.to_le_bytes()) };
         }
@@ -459,6 +476,20 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
                         super::RTC.with(|rtc| rtc[0].set(42 + frame as u8))
                     }
                     _ => {}
+                }
+                if core.scenario.starts_with("state-context-checkpoints") {
+                    let mut context = 0u32;
+                    core.request(GET_SAVESTATE_CONTEXT, &mut context);
+                    trace(&format!("checkpoint restore={context}"));
+                    // On this route both counters advance exactly once per frame.
+                    if context != 0 {
+                        if context != 2 || core.scenario != "state-context-checkpoints-fresh" {
+                            super::SAVE_RAM.with(|ram| ram[0].set(frame as u8));
+                        }
+                        if core.scenario != "state-context-checkpoints-leak" {
+                            super::RTC.with(|rtc| rtc[0].set(42 + frame as u8));
+                        }
+                    }
                 }
                 if core.scenario == "state-memory-transient" {
                     super::SAVE_RAM.with(|ram| ram[0].set(1));

@@ -155,6 +155,66 @@ fn replays_with_captured_storage_and_reinitializes_the_library() {
 }
 
 #[test]
+fn temporary_checkpoints_restore_storage_and_resume_across_loads() {
+    let dir = support::TestDir::new("checkpoint-trace");
+    let trace = dir.0.join("trace");
+    let report = passed(
+        diagnostic("state-context-checkpoints", 2)
+            .env("RETROFLUX_TRACE", &trace)
+            .args([
+                "--require-checkpoints",
+                "--require-save",
+                "--require-rtc",
+                "--set-option",
+                "diagnostic_mode=second",
+            ]),
+    );
+    assert_eq!(
+        report["checkpoints"],
+        json!({"same_instance":"passed", "same_binary":"passed"})
+    );
+    assert_eq!(report["stereo_samples"], 4);
+    let events = fs::read_to_string(trace).unwrap();
+    assert!(events.contains("checkpoint capture=1"));
+    assert!(events.contains("checkpoint capture=2"));
+    assert!(events.contains("checkpoint restore=1"));
+    let (first, reload) = events.split_once("\ndeinit\n").unwrap();
+    assert!(first.contains("checkpoint restore=0"));
+    assert!(reload.contains("checkpoint restore=2"));
+    assert!(reload.contains("option key=diagnostic_mode accepted=true value=second"));
+    assert_eq!(events.matches("phase=2").count(), 1);
+    assert!(first.split_once("phase=2").unwrap().1.contains("phase=0"));
+}
+
+#[test]
+fn rejects_ordinary_only_states_and_incomplete_checkpoint_restores() {
+    failed(pulse().arg("--require-checkpoints"), "incomplete");
+    failed(
+        diagnostic("state-context", 2).arg("--require-checkpoints"),
+        "did not query",
+    );
+    failed(
+        diagnostic("state-context-checkpoints-leak", 2).arg("--require-checkpoints"),
+        "same-instance restore: RTC storage changed",
+    );
+    failed(
+        diagnostic("state-context-checkpoints-fresh", 2).arg("--require-checkpoints"),
+        "same-binary restore: save RAM changed",
+    );
+    // A fresh load already has frame zero's bytes. A broken transfer would
+    // look like success even though the required region changes on step 1.
+    failed(
+        diagnostic("state-context-checkpoints-fresh", 1)
+            .args(["--require-checkpoints", "--require-save"]),
+        "required save RAM matches fresh load",
+    );
+    failed(
+        diagnostic("state-context-checkpoints", 2).args(["--set-option", "diagnostic_mode=bad"]),
+        "invalid value",
+    );
+}
+
+#[test]
 fn missing_capabilities_are_optional_unless_required() {
     let report = passed(&mut diagnostic("diff", 4));
     assert_eq!(report["unsupported_count"], 3);

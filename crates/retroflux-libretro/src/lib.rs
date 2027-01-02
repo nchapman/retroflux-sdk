@@ -36,9 +36,9 @@ mod loader;
 ))]
 pub use loader::offscreen::OffscreenVideo;
 pub use loader::{
-    CompatibilityReport, ControllerType, CoreLogLevel, CoreOption, CoreOptionCategory, Directories,
-    DiscStatus, FastForwardOverride, HardwareApi, InputDescriptor, LibretroCore, LibretroSession,
-    MemoryRegion, Pacing, Subsystem, SubsystemMemory, SubsystemRom,
+    Checkpoint, CheckpointKind, CompatibilityReport, ControllerType, CoreLogLevel, CoreOption,
+    CoreOptionCategory, Directories, DiscStatus, FastForwardOverride, HardwareApi, InputDescriptor,
+    LibretroCore, LibretroSession, MemoryRegion, Pacing, Subsystem, SubsystemMemory, SubsystemRom,
 };
 #[cfg(all(target_os = "linux", feature = "gles"))]
 pub use loader::{GlesFences, GlesOutput};

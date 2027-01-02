@@ -48,7 +48,7 @@ pub use hardware::gles::{GlesFences, GlesOutput};
 pub use input::{ControllerType, InputDescriptor};
 pub use options::{CoreOption, CoreOptionCategory};
 pub use report::CompatibilityReport;
-pub use session::{Directories, LibretroSession, MemoryRegion};
+pub use session::{Checkpoint, CheckpointKind, Directories, LibretroSession, MemoryRegion};
 
 // A library may register process-lifetime hooks even before retro_init.
 // Keep mappings (including rejected plugins) until exit, but don't acquire
@@ -134,7 +134,7 @@ type RequestGles = Box<dyn FnMut() -> Result<Option<GlesOutput>, String>>;
 /// One owner-thread handle. Dropping it does not unload the native library.
 pub struct LibretroCore {
     exports: Exports,
-    path: Option<CString>,
+    path: PathBuf,
     realtime: bool,
     #[cfg(vulkan_host)]
     reject_software_gpu: bool,
@@ -295,7 +295,7 @@ impl LibretroCore {
 
         Ok(Self {
             exports,
-            path: path.to_str().and_then(|s| CString::new(s).ok()),
+            path,
             realtime: false,
             #[cfg(vulkan_host)]
             reject_software_gpu: false,

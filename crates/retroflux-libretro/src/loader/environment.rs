@@ -55,6 +55,9 @@ pub(super) struct Environment {
     save: CString,
     pub(super) options: Options,
     pub(super) quirks: SerializationQuirks,
+    pub(super) state_context: retro_savestate_context,
+    pub(super) context_queried: bool,
+    pub(super) phase: retro_execution_phase,
     pub(super) allow_override: bool,
     pub(super) log_level: super::CoreLogLevel,
     pub(super) pacing: Pacing,
@@ -143,6 +146,9 @@ impl Environment {
             save: directory(dirs.save)?,
             options: Options::new(options),
             quirks: SerializationQuirks::default(),
+            state_context: RETRO_SAVESTATE_CONTEXT_NORMAL,
+            context_queried: false,
+            phase: RETRO_EXECUTION_PHASE_RETAINED,
             allow_override: false,
             log_level: super::CoreLogLevel::Info,
             pacing: Pacing::Unblocked,
@@ -507,18 +513,16 @@ impl Environment {
                     return true;
                 }
                 RETRO_ENVIRONMENT_GET_EXECUTION_PHASE => {
-                    // Playback of a recording is not a rollback with corrected inputs.
                     if !data.is_null() {
-                        data.cast::<retro_execution_phase>()
-                            .write(RETRO_EXECUTION_PHASE_RETAINED);
+                        data.cast::<retro_execution_phase>().write(self.phase);
                     }
                     return true;
                 }
                 RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT => {
-                    // States must remain usable across sessions, including for seek.
                     if !data.is_null() {
+                        self.context_queried = true;
                         data.cast::<retro_savestate_context>()
-                            .write(RETRO_SAVESTATE_CONTEXT_NORMAL);
+                            .write(self.state_context);
                     }
                     return true;
                 }
@@ -668,6 +672,15 @@ impl SerializationQuirks {
         // preventing ordinary playback. The header specifies one declaration.
         self.0 |= flags;
         (flags & Self::SUPPORTED) | u64::from(RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE)
+    }
+
+    pub(super) fn check_checkpoint(&self) -> Result<(), CoreError> {
+        if self.0 & u64::from(RETRO_SERIALIZATION_QUIRK_INCOMPLETE) != 0 {
+            return Err(CoreError::SaveState(
+                "incomplete states cannot be used for checkpoints",
+            ));
+        }
+        self.check_persistent()
     }
 
     pub(super) fn check_persistent(&self) -> Result<(), CoreError> {

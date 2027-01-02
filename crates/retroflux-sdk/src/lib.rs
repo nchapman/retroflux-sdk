@@ -3,6 +3,7 @@
 
 mod content;
 mod execution;
+mod export_state;
 mod firmware;
 mod frame;
 mod geometry;
@@ -19,6 +20,7 @@ pub use content::PathContent;
 pub use execution::{
     Execution, ExecutionPhase, StateContext, StatePortability, StateSupport, Throttle, ThrottleMode,
 };
+pub use export_state::ExportStateFormat;
 pub use firmware::{FirmwareRequirement, MAX_FIRMWARE_BYTES, valid_firmware_name};
 pub use frame::{FrameContext, MotorState, Pixels, RendererAccess, read_cells, write_cells};
 pub use geometry::VideoGeometry;
