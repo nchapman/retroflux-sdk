@@ -167,12 +167,12 @@ impl Device for Offscreen {
         Ok(())
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(gpu_output)]
     fn connect(&mut self, output: retroflux_gpu::Output) -> Result<(), String> {
         self.backend.connect(output)
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(gpu_output)]
     fn transfer(
         &mut self,
         (width, height): (u32, u32),

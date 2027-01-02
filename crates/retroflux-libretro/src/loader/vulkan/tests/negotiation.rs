@@ -305,7 +305,7 @@ fn declined_device_negotiation_keeps_portability_on_frontend_retry() {
         .expect("device creation must fail");
     assert!(error.starts_with("creating Vulkan device:"), "{error}");
     let gpu = vk::PhysicalDevice::from_raw(2);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let events = EVENTS.take();
         assert_eq!(
@@ -522,7 +522,7 @@ fn import_probe_requires_a_combined_queue_but_accepts_legacy_software_when_allow
     let backend = || Vulkan {
         reject_software: false,
         entry: &STUB,
-        #[cfg(feature = "gpu")]
+        #[cfg(gpu_output)]
         output: RefCell::default(),
         #[cfg(all(target_os = "linux", feature = "gpu"))]
         window: None,
@@ -544,7 +544,7 @@ fn import_probe_requires_a_combined_queue_but_accepts_legacy_software_when_allow
     );
 }
 
-#[cfg(all(feature = "gpu", feature = "vulkan"))]
+#[cfg(all(gpu_output, feature = "vulkan"))]
 #[test]
 fn sdk_feature_retry_does_not_reintroduce_failed_sharing_extensions() {
     LOADER.set(Some(vk::API_VERSION_1_1));

@@ -1,10 +1,12 @@
-//! Hardware contexts for Linux and macOS. The core owns GL state, not the window.
+//! Shared Vulkan host and desktop GL contexts. The core owns GL state, not the window.
 
+#[cfg(gl_host)]
 use std::cell::Cell;
 use std::ffi::{CStr, c_void};
 #[cfg(target_os = "linux")]
 use std::sync::LazyLock;
 
+#[cfg(gl_host)]
 use glow::HasContext;
 #[cfg(target_os = "linux")]
 use khronos_egl as egl;
@@ -22,13 +24,16 @@ use macos::Current;
 
 #[cfg(all(target_os = "linux", feature = "gles"))]
 pub(crate) mod gles;
-#[cfg(any(test, all(target_os = "linux", feature = "gpu")))]
+#[cfg(any(all(test, gl_host), all(target_os = "linux", feature = "gpu")))]
 mod interop;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod native;
-#[cfg(any(feature = "gl", all(target_os = "linux", feature = "gles")))]
+#[cfg(any(
+    all(gl_host, feature = "gl"),
+    all(target_os = "linux", feature = "gles")
+))]
 pub(super) mod offscreen;
-#[cfg(test)]
+#[cfg(all(test, gl_host))]
 pub(super) mod tests;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod transfer;
@@ -45,6 +50,7 @@ static EGL: LazyLock<Result<Egl, String>> = LazyLock::new(|| {
 });
 
 pub(super) enum Hardware {
+    #[cfg(gl_host)]
     Gl(Box<Gl>),
     Vulkan {
         backend: Box<Vulkan>,
@@ -53,6 +59,7 @@ pub(super) enum Hardware {
     },
 }
 
+#[cfg(gl_host)]
 pub(super) struct Gl {
     #[cfg(target_os = "macos")]
     context: macos::Context,
@@ -75,9 +82,12 @@ pub(super) struct Gl {
 }
 
 // Optional desktop pixel-store state not exposed by glow.
+#[cfg(gl_host)]
 const PACK_ROW_BYTES_APPLE: u32 = 0x8a15;
+#[cfg(gl_host)]
 const PACK_INVERT_MESA: u32 = 0x8758;
 
+#[cfg(gl_host)]
 struct Target {
     gl: glow::Context,
     lost: Cell<bool>,
@@ -90,6 +100,7 @@ struct Target {
     height: u32,
 }
 
+#[cfg(gl_host)]
 fn accepts_desktop_gl(api: HardwareApi, kind: retro_hw_context_type) -> bool {
     match kind {
         RETRO_HW_CONTEXT_OPENGL_CORE => matches!(api, HardwareApi::Auto | HardwareApi::GlCore),
@@ -130,6 +141,7 @@ pub(super) unsafe fn negotiate(
         | RETRO_HW_CONTEXT_OPENGLES_VERSION => gles::negotiate(api, request)
             .and_then(|gl| gl.check_driver(reject_software_gpu))
             .map(|gl| Hardware::Gl(Box::new(gl))),
+        #[cfg(gl_host)]
         kind if accepts_desktop_gl(api, kind) => {
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             let gl = match native {
@@ -195,6 +207,7 @@ impl Drop for Current {
     }
 }
 
+#[cfg(gl_host)]
 impl Drop for Gl {
     fn drop(&mut self) {
         // Named attachments survive a shared context. Bind once for both
@@ -290,6 +303,7 @@ impl Hardware {
         }
     }
 
+    #[cfg(gl_host)]
     pub(super) fn bind(&self) -> Result<Option<Current>, CoreError> {
         match self {
             Self::Gl(gl) => gl.bind().map(Some),
@@ -302,6 +316,7 @@ impl Hardware {
             && height > 0
             && u64::from(width) * u64::from(height) <= 64 * 1024 * 1024
             && match self {
+                #[cfg(gl_host)]
                 Self::Gl(gl) => gl
                     .target
                     .as_ref()
@@ -316,7 +331,10 @@ impl Hardware {
         height: u32,
         negotiation: super::vulkan::Negotiation,
     ) -> Result<unsafe extern "C" fn(), CoreError> {
+        #[cfg(not(gl_host))]
+        let _ = (width, height);
         match self {
+            #[cfg(gl_host)]
             Self::Gl(gl) => gl.prepare(width, height),
             Self::Vulkan {
                 backend,
@@ -340,6 +358,7 @@ impl Hardware {
 
     pub(super) fn destroy_callback(&self) -> retro_hw_context_reset_t {
         match self {
+            #[cfg(gl_host)]
             Self::Gl(gl) => gl
                 .target
                 .as_ref()
@@ -352,6 +371,7 @@ impl Hardware {
 
     pub(super) fn framebuffer(&self) -> usize {
         match self {
+            #[cfg(gl_host)]
             Self::Gl(gl) => gl
                 .target
                 .as_ref()
@@ -361,7 +381,10 @@ impl Hardware {
     }
 
     pub(super) fn proc_address(&self, symbol: &CStr) -> retro_proc_address_t {
+        #[cfg(not(gl_host))]
+        let _ = symbol;
         match self {
+            #[cfg(gl_host)]
             Self::Gl(gl) => gl.proc_address(symbol),
             _ => None,
         }
@@ -401,6 +424,7 @@ impl Hardware {
             return Err("invalid hardware frame dimensions");
         }
         match self {
+            #[cfg(gl_host)]
             Self::Gl(gl) => {
                 let target = gl.read_target()?;
                 target.clear_errors()?;
@@ -433,6 +457,7 @@ impl Hardware {
         let pitch = width as usize * 4;
         pixels.resize(pitch * height as usize, 0);
         let flip = match self {
+            #[cfg(gl_host)]
             Self::Gl(gl) => {
                 let target = gl.read_target()?;
                 let flip = gl.request.bottom_left_origin;
@@ -478,6 +503,7 @@ fn flip_rows(pixels: &mut [u8], pitch: usize) {
     }
 }
 
+#[cfg(gl_host)]
 fn check_renderer(renderer: Option<&CStr>) -> Result<(), String> {
     use retroflux_graphics::Acceleration;
     let Some(renderer) = renderer else {
@@ -490,6 +516,7 @@ fn check_renderer(renderer: Option<&CStr>) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(gl_host)]
 impl Gl {
     fn check_driver(self, reject_software: bool) -> Result<Self, String> {
         let legacy = self.request.context_type == RETRO_HW_CONTEXT_OPENGL;
@@ -774,6 +801,7 @@ impl Gl {
     }
 }
 
+#[cfg(gl_host)]
 impl Target {
     fn new(
         gl: glow::Context,

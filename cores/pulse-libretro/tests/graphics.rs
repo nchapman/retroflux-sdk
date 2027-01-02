@@ -1,11 +1,11 @@
 //! `mise run sdk:graphics` builds this checkout's trusted Pulse cdylib first.
-#![cfg(all(
-    any(
-        feature = "gl",
-        feature = "vulkan",
-        all(feature = "gles", target_os = "linux")
+#![cfg(any(
+    all(
+        any(feature = "gl", feature = "vulkan"),
+        any(target_os = "macos", target_os = "linux")
     ),
-    any(target_os = "macos", target_os = "linux")
+    all(feature = "gles", target_os = "linux"),
+    all(feature = "vulkan", target_os = "android")
 ))]
 #![allow(unsafe_code)]
 
@@ -68,10 +68,12 @@ fn compare(api: HardwareApi, expected_api: Api) {
         .parent()
         .unwrap()
         .join(format!("{DLL_PREFIX}retroflux_pulse_libretro{DLL_SUFFIX}"));
-    // SAFETY: Only our newly built Pulse is loaded. Its exporter clears TLS
-    // on deinit and compare closes each session before starting another.
-    let mut core = unsafe { LibretroCore::open_reusable(library) }.unwrap();
-    core.set_hardware_api(api);
+    let open = || {
+        // SAFETY: This is the reusable Pulse library built alongside the test.
+        let mut core = unsafe { LibretroCore::open_reusable(&library) }.unwrap();
+        core.set_hardware_api(api);
+        core
+    };
     let dir = tempfile::tempdir().unwrap();
     let directories = Directories {
         system: dir.path().join("system"),
@@ -91,9 +93,10 @@ fn compare(api: HardwareApi, expected_api: Api) {
             }
         };
     }
-    let mut exported = core.start(host!(), None, directories).unwrap();
+    let mut exported = open().start(host!(), None, directories.clone()).unwrap();
     let mut snapshot = Vec::new();
     let mut generation = None;
+    let mut first_frame = Vec::new();
     for index in 0..20 {
         if index == 4 {
             snapshot = software.capture_state().unwrap();
@@ -132,6 +135,9 @@ fn compare(api: HardwareApi, expected_api: Api) {
         assert_eq!(native.video.readbacks(), index + 1);
         assert_eq!(video.presentations(), index as usize + 1);
         let expected = colors(software.video.last_frame().unwrap());
+        if index == 0 {
+            first_frame = expected.clone();
+        }
         assert_eq!(
             colors(native.video.inner().last_frame().unwrap()),
             expected,
@@ -152,12 +158,22 @@ fn compare(api: HardwareApi, expected_api: Api) {
         assert_eq!(exported.capture_state(host!()).unwrap(), state);
     }
     exported.close(host!()).unwrap();
+
+    // A new session must publish a fresh interface, not reuse a retired image.
+    let mut reopened = open().start(host!(), None, directories).unwrap();
+    let before = video.presentations();
+    assert_eq!(reopened.step(host!()).unwrap(), Step::Continue);
+    assert_eq!(video.presentations(), before + 1);
+    let fresh = video.last_frame().unwrap();
+    assert_eq!(fresh.format, PixelFormat::Xrgb8888);
+    assert_eq!(colors(fresh), first_frame);
+    reopened.close(host!()).unwrap();
 }
 
 #[test]
 #[ignore = "requires the matching Pulse library and hardware devices"]
 fn native_and_exported_match_software() {
-    #[cfg(feature = "gl")]
+    #[cfg(all(feature = "gl", not(target_os = "android")))]
     compare(
         HardwareApi::GlCore,
         Api::Gl(retroflux_sdk::GlRequirements::core(3, 3)),

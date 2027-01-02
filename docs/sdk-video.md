@@ -1,7 +1,7 @@
 # Hardware video for Rust cores
 
-Render directly with **GL Core or Vulkan on macOS and Linux**, or
-**OpenGL ES 2.0–3.2 on Linux**.
+Render directly with **Vulkan on Android, macOS and Linux**, **GL Core on
+macOS and Linux**, or **OpenGL ES 2.0–3.2 on Linux**.
 The host selects among the renderers you register. The base [SDK](../CORE_SDK.md)
 and [host contract](../crates/retroflux-core/src/graphics.rs) have no driver
 dependencies. Software-only cores need no hardware renderer.
@@ -415,11 +415,40 @@ let image = host.video.inner().last_frame().expect("Pulse submitted a frame");
 Device creation is lazy. Without a GPU connection, hardware frames are read
 back as XRGB8888. Inspect
 `backend()` and `readbacks()` so a software fallback cannot masquerade as
-GPU evidence. The loader's `gpu` feature enables optional frame transport.
+GPU evidence. On Linux and macOS the loader's `gpu` feature enables optional frame transport.
 A declined lease can be read back in automatic mode; this is not a switch to
 software rendering. See the [original display integration](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/sdk-video.md#connect-a-host)
 for windowed examples. Lab can compare an export against a software build
 without running either display path.
+
+### Android Vulkan
+
+Android uses the shared offscreen Vulkan host. For native Rust cores use
+`OffscreenVideo` with the `vulkan` feature. For a libretro export, enable
+`vulkan` on both the renderer and `retroflux-libretro-export`. For imports use
+`LibretroCore::start` as usual: neither `gpu` nor `vulkan` is required.
+Both `HardwareApi::Auto` and `HardwareApi::Vulkan` report Vulkan as the
+only hardware choice. A false `GET_PREFERRED_HW_RENDER` reply means the
+preference is fixed, not that Vulkan is disabled. GL and GLES requests
+are declined. Software cores don't load a Vulkan driver.
+
+The loader opens Android's `libvulkan.so` on demand and checks for a
+graphics + compute queue before accepting `SET_HW_RENDER`. Unsupported
+devices can still run cores with a software fallback. The host accepts
+v1/v2 negotiation with a null surface and exposes the v5 interface at
+`context_reset`. As in [RetroArch 4e43908](https://github.com/libretro/RetroArch/blob/4e4390822b7833800dceb8ac7ee0899ad6e77669/gfx/common/vulkan_common.c#L2158-L2259),
+a declined device callback permits frontend device creation. That doesn't
+guarantee a particular core's required features.
+
+The SDK waits for the core's work, copies the image, restores its layout
+and returns ownership before delivering XRGB8888 to `VideoSink::submit_frame`.
+Copy the borrowed pixels before returning. Retain the last frame for
+repeats, pause and surface recreation. The player owns the Android surface
+and presentation; no swapchain, external-memory import or desktop display
+bridge is required. Pause by stopping steps. Resume on the owner thread
+with the same session, or call `LibretroSession::close` for context destruction
+before discarding host resources. Only reopen libraries that satisfy
+`LibretroCore::open_reusable`'s reinitialization contract.
 
 ### Importing hardware frames
 
@@ -558,6 +587,23 @@ Use the [pinned Vulkan ABI and independent probes](https://github.com/nchapman/r
   and compares each to software in Lab. The work probes use RGBA4, a buffer
   copy, a compute dispatch and an image copy respectively. A mixed build
   checks selection on a newer context.
+- For Android ARM64, configure the NDK compiler and linker for
+  `aarch64-linux-android`. Build the Pulse cdylib and the parity test with
+  `cargo build --locked --target aarch64-linux-android -p retroflux-pulse-libretro --features vulkan`
+  and `cargo test --locked --target aarch64-linux-android -p retroflux-pulse-libretro --features vulkan --test graphics --no-run`.
+  On an authorized device, preserve the Cargo layout: test executable in
+  `deps/`, `libretroflux_pulse_libretro.so` in its parent. Set `TMPDIR` to a
+  writable directory and run the test executable with `--ignored --nocapture`.
+  It checks hardware pixels against software, closes the session and checks
+  a fresh first frame on reopen. This is a headless test, not a display test.
+- On a Retroid Pocket Flip2 (Android 13, Snapdragon 865, Adreno 650), the
+  ARM64 Pulse test matched all 20 frames and the reopened frame. A separate
+  temporary display harness used the loader's default API and `gpu` feature,
+  checked the exported core's XRGB8888 pixels and drew them to an Android
+  surface. Screen captures on the device showed the green column moving from
+  0 to 7, holding at 7 for a two-second pause without stepping, then advancing
+  to 8. After closing and reopening it started at 0 and advanced to 9. This
+  checks SDK frame delivery, not app backgrounding or xemu playback.
 - Test presentation independently in the target frontend. Pulse's full-height
   column alone cannot detect a vertical flip. See the [original presentation gate](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/docs/hardware-bench.md#presentation-gate)
   for asymmetric fixtures, capture and window tests.

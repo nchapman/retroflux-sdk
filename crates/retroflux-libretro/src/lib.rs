@@ -29,13 +29,10 @@ pub use retroflux_archive::{
 #[allow(unsafe_code)]
 mod loader;
 
-#[cfg(all(
-    any(
-        feature = "gl",
-        feature = "vulkan",
-        all(feature = "gles", target_os = "linux")
-    ),
-    any(target_os = "linux", target_os = "macos")
+#[cfg(any(
+    all(gl_host, feature = "gl"),
+    all(vulkan_host, feature = "vulkan"),
+    all(target_os = "linux", feature = "gles")
 ))]
 pub use loader::offscreen::OffscreenVideo;
 pub use loader::{

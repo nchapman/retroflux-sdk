@@ -11,7 +11,7 @@ use retroflux_graphics::vulkan::select_features;
 
 use super::abi::{DestroyDevice, DeviceContext, Negotiation};
 
-#[cfg(any(target_os = "macos", feature = "gpu"))]
+#[cfg(any(target_os = "macos", gpu_output))]
 mod legacy;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
 mod surface;
@@ -49,7 +49,7 @@ impl InstanceOwner {
 impl Drop for InstanceOwner {
     fn drop(&mut self) {
         self.cleanup();
-        #[cfg(any(target_os = "macos", feature = "gpu"))]
+        #[cfg(any(target_os = "macos", gpu_output))]
         legacy::unregister(self.instance.handle());
         #[cfg(all(target_os = "linux", feature = "gpu"))]
         drop(self.surface.take());
@@ -234,6 +234,11 @@ impl Context {
                 }
             }
             return Ok(context);
+        }
+        // A false result permits default device creation. Make that fallback
+        // distinguishable from using the core's requested feature set.
+        if hooks.create_device2.is_some() || hooks.base.create_device.is_some() {
+            retroflux_core::log!("Vulkan: core declined device negotiation; using frontend device");
         }
 
         let queues = [vk::DeviceQueueCreateInfo::default()
@@ -532,7 +537,7 @@ fn negotiate_device(
             .iter()
             .map(|name| name.as_ptr())
             .collect::<Vec<_>>();
-        #[cfg(any(target_os = "macos", feature = "gpu"))]
+        #[cfg(any(target_os = "macos", gpu_output))]
         let proc = if !names.is_empty() && legacy::register(request, gpu) {
             legacy::lookup as vk::PFN_vkGetInstanceProcAddr
         } else {
@@ -751,6 +756,12 @@ impl DeviceRequest {
                 },
             )
         }
+        #[cfg(target_os = "android")]
+        {
+            // Offscreen readback needs neither swapchain nor external memory.
+            let _ = gpu;
+            Ok(&[])
+        }
         #[cfg(target_os = "linux")]
         {
             #[cfg(feature = "gpu")]
@@ -778,7 +789,7 @@ impl DeviceRequest {
         grants: &mut VkFeatures,
     ) -> Result<Device, vk::Result> {
         let required = self.extensions(gpu)?;
-        #[cfg(feature = "gpu")]
+        #[cfg(gpu_output)]
         let mut required = required;
         let mut info = *info;
         // Each retry removes one optional input permanently. Never replay

@@ -184,7 +184,7 @@ unsafe extern "C" fn create_instance(
 #[cfg(target_os = "macos")]
 const LEGACY_EXTENSIONS: &[&std::ffi::CStr] = &[
     ash::khr::portability_subset::NAME,
-    #[cfg(feature = "gpu")]
+    #[cfg(gpu_output)]
     ash::ext::metal_objects::NAME,
 ];
 #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -192,7 +192,7 @@ const LEGACY_EXTENSIONS: &[&std::ffi::CStr] = &[
     ash::khr::external_memory_fd::NAME,
     ash::khr::external_semaphore_fd::NAME,
 ];
-#[cfg(any(target_os = "macos", feature = "gpu"))]
+#[cfg(any(target_os = "macos", gpu_output))]
 static LEGACY_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 unsafe extern "C" fn decline_device(
@@ -207,7 +207,7 @@ unsafe extern "C" fn decline_device(
     _: u32,
     _: *const vk::PhysicalDeviceFeatures,
 ) -> bool {
-    #[cfg(any(target_os = "macos", feature = "gpu"))]
+    #[cfg(any(target_os = "macos", gpu_output))]
     if _count as usize == LEGACY_EXTENSIONS.len() {
         // SAFETY: The callback lends a nonempty list of valid extension names.
         let names = unsafe { std::slice::from_raw_parts(_extensions, _count as usize) };
@@ -362,7 +362,7 @@ fn vulkan_negotiation_and_gpu_round_trip() {
             .prepare(read_negotiation((&raw mut legacy).cast()).unwrap())
             .unwrap();
     }
-    #[cfg(any(target_os = "macos", feature = "gpu"))]
+    #[cfg(any(target_os = "macos", gpu_output))]
     {
         let ctx = &backend.active.as_ref().unwrap().context;
         // SAFETY: Query the live device chosen by the frontend.
@@ -413,7 +413,7 @@ fn vulkan_negotiation_and_gpu_round_trip() {
 
 // Models a v1 core which uses the supplied dispatch but neglects to
 // propagate the requested sharing extensions to vkCreateDevice.
-#[cfg(feature = "gpu")]
+#[cfg(gpu_output)]
 unsafe extern "C" fn legacy_device(
     out: *mut DeviceContext,
     handle: vk::Instance,
@@ -468,7 +468,7 @@ unsafe extern "C" fn legacy_device(
     true
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(gpu_output)]
 #[test]
 #[ignore = "requires Vulkan sharing with the display GPU"]
 fn legacy_vulkan_mailbox() {
@@ -778,7 +778,7 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
         assert_eq!(pixels, 0xff0080ff_u32.to_ne_bytes().repeat(2));
         (api.set_image)(api.handle, &descriptor, 0, ptr::null(), api.family);
 
-        #[cfg(feature = "gpu")]
+        #[cfg(gpu_output)]
         if _external {
             for width in [2, 2, 2, 1] {
                 let frame = backend.render(width, 1, false).unwrap().unwrap();
@@ -804,7 +804,7 @@ fn round_trip(backend: &Vulkan, api: &Interface, _external: bool) {
             info: info.format(vk::Format::UNDEFINED),
         };
         (api.set_image)(api.handle, &bad, 0, ptr::null(), api.family);
-        #[cfg(feature = "gpu")]
+        #[cfg(gpu_output)]
         if _external {
             // Pre-submit validation must leave the source available for CPU fallback.
             assert!(backend.render(2, 1, false).is_err());
