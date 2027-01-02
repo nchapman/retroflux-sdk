@@ -218,9 +218,9 @@ pub(super) fn round_trip(backend: &Vulkan, api: &Interface) {
                     Err("unsupported Vulkan image component swizzle")
                 ),
                 2 => reject_refresh(backend, 0), // Invalid dimensions.
-                #[cfg(feature = "gpu")]
+                #[cfg(gpu_output)]
                 3 => reject_refresh(backend, 1), // GPU required but not connected.
-                #[cfg(not(feature = "gpu"))]
+                #[cfg(not(gpu_output))]
                 3 => reject_refresh(backend, 2), // Exceeds declared maximum.
                 _ => {
                     let mut pixels = Vec::new();
@@ -305,7 +305,7 @@ fn reject_refresh(backend: &Vulkan, width: u32) {
         request,
         ready: true,
     });
-    #[cfg(feature = "gpu")]
+    #[cfg(gpu_output)]
     {
         env.require_gpu = true;
     }

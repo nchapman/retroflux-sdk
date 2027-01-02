@@ -15,7 +15,7 @@ mod callbacks;
 mod diagnostics;
 mod disc;
 mod environment;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(vulkan_host)]
 mod hardware;
 mod input;
 #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -25,13 +25,10 @@ pub use native::{
     HandheldSurface, NativeComposition, NativeOverlay, NativePresentation, NativeWindow,
     WaylandWindow,
 };
-#[cfg(all(
-    any(
-        feature = "gl",
-        feature = "vulkan",
-        all(feature = "gles", target_os = "linux")
-    ),
-    any(target_os = "linux", target_os = "macos")
+#[cfg(any(
+    all(gl_host, feature = "gl"),
+    all(vulkan_host, feature = "vulkan"),
+    all(target_os = "linux", feature = "gles")
 ))]
 pub(crate) mod offscreen;
 mod options;
@@ -41,7 +38,7 @@ mod rumble;
 mod session;
 mod subsystem;
 pub use subsystem::{Subsystem, SubsystemMemory, SubsystemRom};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(vulkan_host)]
 mod vulkan;
 
 pub use disc::DiscStatus;
@@ -64,6 +61,7 @@ struct Libraries {
 
 static LIBRARIES: LazyLock<Mutex<Libraries>> = LazyLock::new(Mutex::default);
 
+/// Android Auto advertises Vulkan only and returns hardware frames as XRGB8888.
 /// Linux desktop auto with GLES enabled probes Vulkan, GL Core, then GLES.
 /// Other desktop builds advertise GL Core and also accept Vulkan.
 /// Linux Auto also accepts legacy desktop GL on a 3.3+ compatibility
@@ -98,7 +96,7 @@ pub enum HardwareApi {
     },
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(vulkan_host)]
 impl HardwareApi {
     fn allows_vulkan(self) -> bool {
         match self {
@@ -138,7 +136,7 @@ pub struct LibretroCore {
     exports: Exports,
     path: Option<CString>,
     realtime: bool,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(vulkan_host)]
     reject_software_gpu: bool,
     pacing: Pacing,
     log_level: CoreLogLevel,
@@ -299,7 +297,7 @@ impl LibretroCore {
             exports,
             path: path.to_str().and_then(|s| CString::new(s).ok()),
             realtime: false,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(vulkan_host)]
             reject_software_gpu: false,
             pacing: Pacing::Unblocked,
             log_level: CoreLogLevel::default(),
@@ -323,7 +321,7 @@ impl LibretroCore {
     /// Decline known CPU-backed graphics APIs before accepting a hardware
     /// request. This does not prohibit ordinary software video frames. Off by
     /// default so headless and diagnostic hosts can use software drivers.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(vulkan_host)]
     pub fn set_reject_software_gpu(&mut self, reject: bool) {
         self.reject_software_gpu = reject;
     }

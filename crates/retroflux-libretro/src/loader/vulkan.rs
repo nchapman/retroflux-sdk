@@ -1,5 +1,5 @@
-//! Vulkan devices for libretro cores and offscreen SDK hosts on Linux and
-//! macOS. The context and interface outlive the core's
+//! Vulkan devices for libretro cores and offscreen SDK hosts on Linux,
+//! Android and macOS. The context and interface outlive the core's
 //! reset/destroy pair. Offscreen transfer and direct WSI share core synchronization.
 
 use std::cell::RefCell;
@@ -84,7 +84,7 @@ pub(super) struct Vulkan {
     reject_software: bool,
     entry: &'static Entry,
     // Imported device children must drop before the session's device.
-    #[cfg(feature = "gpu")]
+    #[cfg(gpu_output)]
     output: RefCell<gpu::State>,
     #[cfg(all(target_os = "linux", feature = "gpu"))]
     window: Option<super::NativeWindow>,
@@ -122,7 +122,7 @@ impl Vulkan {
         Ok(Self {
             reject_software: false,
             entry: ENTRY.as_ref().map_err(Clone::clone)?,
-            #[cfg(feature = "gpu")]
+            #[cfg(gpu_output)]
             output: RefCell::default(),
             #[cfg(all(target_os = "linux", feature = "gpu"))]
             window: None,
@@ -266,12 +266,12 @@ impl Vulkan {
         true
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(gpu_output)]
     pub(super) fn connect(&mut self, output: retroflux_gpu::Output) -> Result<(), String> {
         self.output.get_mut().connect(output)
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(gpu_output)]
     pub(super) fn render(
         &self,
         width: u32,
@@ -314,7 +314,7 @@ impl Vulkan {
         height: u32,
         pixels: Option<&mut Vec<u8>>,
     ) -> Result<(), &'static str> {
-        #[cfg(feature = "gpu")]
+        #[cfg(gpu_output)]
         self.output.borrow().check_read()?;
         let active = self.active.as_ref().ok_or("Vulkan frame before reset")?;
         active.shared.refresh(false, |frame| {
@@ -346,7 +346,7 @@ impl Vulkan {
     }
 
     pub(super) fn repeat(&self) -> Result<(), &'static str> {
-        #[cfg(feature = "gpu")]
+        #[cfg(gpu_output)]
         self.output.borrow().check()?;
         let active = self
             .active

@@ -22,7 +22,7 @@ pub struct OffscreenVideo<S> {
     readbacks: u64,
     #[cfg(all(target_os = "linux", feature = "gles"))]
     captures: u64,
-    #[cfg(feature = "gpu")]
+    #[cfg(gpu_output)]
     display: Option<(retroflux_gpu::Output, bool)>,
 }
 
@@ -42,9 +42,9 @@ pub(super) trait Device {
         invalidated: bool,
     ) -> Result<(), GraphicsError>;
     fn read(&mut self, extent: (u32, u32), pixels: &mut Vec<u8>) -> Result<(), GraphicsError>;
-    #[cfg(feature = "gpu")]
+    #[cfg(gpu_output)]
     fn connect(&mut self, output: retroflux_gpu::Output) -> Result<(), String>;
-    #[cfg(feature = "gpu")]
+    #[cfg(gpu_output)]
     fn transfer(
         &mut self,
         extent: (u32, u32),
@@ -81,7 +81,7 @@ impl<S> OffscreenVideo<S> {
             readbacks: 0,
             #[cfg(all(target_os = "linux", feature = "gles"))]
             captures: 0,
-            #[cfg(feature = "gpu")]
+            #[cfg(gpu_output)]
             display: None,
         }
     }
@@ -89,7 +89,7 @@ impl<S> OffscreenVideo<S> {
     /// Attach a display before the first step. Required hardware transfers
     /// fail rather than falling back to readback if the sink declines a lease
     /// or the drivers cannot share images. Software-only cores bypass graphics.
-    #[cfg(feature = "gpu")]
+    #[cfg(gpu_output)]
     pub fn connect_gpu(
         &mut self,
         context: (wgpu::Device, wgpu::Queue, wgpu::TextureFormat),
@@ -222,7 +222,7 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
         let mut errors = Vec::new();
         for api in video.apis() {
             let result = match (api, self.preference) {
-                #[cfg(feature = "gl")]
+                #[cfg(all(gl_host, feature = "gl"))]
                 (Api::Gl(req), HardwareApi::Auto | HardwareApi::GlCore) => {
                     super::hardware::offscreen::create(video, req, extent)
                 }
@@ -238,9 +238,9 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
             };
             match result {
                 Ok((device, generation)) => {
-                    #[cfg(feature = "gpu")]
+                    #[cfg(gpu_output)]
                     let mut device = device;
-                    #[cfg(feature = "gpu")]
+                    #[cfg(gpu_output)]
                     if let Some((output, required)) = &self.display
                         && let Err(reason) = device.connect(output.clone())
                     {
@@ -263,7 +263,7 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
                 Err(error) => errors.push(format!("{api:?} unavailable: {error}")),
             }
         }
-        #[cfg(feature = "gpu")]
+        #[cfg(gpu_output)]
         if matches!(self.display, Some((_, true))) {
             return Err(format!("required GPU transfer unavailable: {}", errors.join("; ")).into());
         }
@@ -325,7 +325,7 @@ impl<S: VideoSink> Graphics for OffscreenVideo<S> {
                 .then_some(())
                 .ok_or_else(|| "sink rejected shared GLES texture".into());
         }
-        #[cfg(feature = "gpu")]
+        #[cfg(gpu_output)]
         if let Some((_, required)) = &self.display {
             match active.device.transfer((width, height)) {
                 Ok(Some(frame)) if self.inner.submit_external(&frame) => return Ok(()),

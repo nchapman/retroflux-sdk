@@ -74,7 +74,7 @@ pub(super) struct Environment {
     pub(super) format: PixelFormat,
     pub(super) av: Option<retro_system_av_info>,
     pub(super) video_scratch: Vec<u8>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(vulkan_host)]
     pub(super) hardware: Option<super::hardware::Hardware>,
     #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
     pub(super) require_gpu: bool,
@@ -84,15 +84,15 @@ pub(super) struct Environment {
     pub(super) request_window: Option<super::native::RequestWindow>,
     #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
     pub(super) request_gles: Option<super::RequestGles>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(vulkan_host)]
     pub(super) api: super::HardwareApi,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(vulkan_host)]
     pub(super) reject_software_gpu: bool,
     // The API and window share group are fixed for this environment. A core
     // can repeat its query with a context current, when probing is no longer safe.
     #[cfg(all(target_os = "linux", feature = "gles"))]
     preference: Option<(u32, bool)>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(vulkan_host)]
     pub(super) negotiation: super::vulkan::Negotiation,
     pub(super) loading: bool,
 }
@@ -114,7 +114,7 @@ impl Environment {
     ) -> Result<Self, CoreError> {
         Ok(Self {
             path: None,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(vulkan_host)]
             hardware: None,
             #[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "gpu"))]
             require_gpu: false,
@@ -124,13 +124,13 @@ impl Environment {
             request_window: None,
             #[cfg(all(target_os = "linux", feature = "gpu", feature = "gles"))]
             request_gles: None,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(vulkan_host)]
             api: super::HardwareApi::Auto,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(vulkan_host)]
             reject_software_gpu: false,
             #[cfg(all(target_os = "linux", feature = "gles"))]
             preference: None,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(vulkan_host)]
             negotiation: Default::default(),
             loading: false,
             input: InputInfo::default(),
@@ -185,7 +185,7 @@ impl Environment {
 
     pub(super) fn configure(&mut self, sink: &mut dyn AvSink, av: retro_system_av_info) -> bool {
         let g = av.geometry;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(vulkan_host)]
         if self
             .hardware
             .as_ref()
@@ -316,7 +316,7 @@ impl Environment {
         // SAFETY: These commands handle null explicitly (including probes).
         unsafe {
             match cmd {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(vulkan_host)]
                 RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER if !data.is_null() => {
                     #[cfg(all(target_os = "linux", feature = "gles"))]
                     {
@@ -327,6 +327,10 @@ impl Environment {
                         }
                     }
                     data.cast::<u32>().write(match self.api {
+                        #[cfg(target_os = "android")]
+                        super::HardwareApi::Auto => RETRO_HW_CONTEXT_VULKAN,
+                        #[cfg(target_os = "android")]
+                        super::HardwareApi::GlCore => RETRO_HW_CONTEXT_NONE,
                         super::HardwareApi::Vulkan => RETRO_HW_CONTEXT_VULKAN,
                         #[cfg(all(target_os = "linux", feature = "gpu"))]
                         super::HardwareApi::HandheldVulkan => RETRO_HW_CONTEXT_VULKAN,
@@ -334,11 +338,12 @@ impl Environment {
                         super::HardwareApi::Gles2(_) => RETRO_HW_CONTEXT_OPENGLES2,
                         #[cfg(all(target_os = "linux", feature = "gles"))]
                         super::HardwareApi::Gles(version) => super::hardware::gles::kind(version),
+                        #[cfg(gl_host)]
                         _ => RETRO_HW_CONTEXT_OPENGL_CORE,
                     });
-                    return self.api == super::HardwareApi::Auto;
+                    return cfg!(gl_host) && self.api == super::HardwareApi::Auto;
                 }
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(vulkan_host)]
                 RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT
                     if !data.is_null() =>
                 {
@@ -352,12 +357,13 @@ impl Environment {
                     kind.add(1).write(version);
                     return true;
                 }
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(vulkan_host)]
                 RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE
                     if self.loading && !data.is_null() =>
                 {
                     // Either ordering relative to SET_HW_RENDER is valid.
                     // Copy the known prefix now; callbacks live until teardown.
+                    #[cfg(gl_host)]
                     if matches!(self.hardware, Some(super::hardware::Hardware::Gl(_))) {
                         return true;
                     }
@@ -369,11 +375,11 @@ impl Environment {
                     }
                     return false;
                 }
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(vulkan_host)]
                 RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE if !data.is_null() => {
                     return self.hardware.as_ref().is_some_and(|hw| hw.interface(data));
                 }
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(vulkan_host)]
                 RETRO_ENVIRONMENT_SET_HW_RENDER if self.loading && self.hardware.is_none() => {
                     let api = self.api;
                     #[cfg(all(target_os = "linux", feature = "gpu"))]
@@ -1179,6 +1185,88 @@ mod tests {
         assert_eq!(throttle(&mut env), (RETRO_THROTTLE_NONE, 50.0));
         env.pacing = Pacing::Unblocked;
         assert_eq!(throttle(&mut env), (RETRO_THROTTLE_UNBLOCKED, 0.0));
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn android_reports_only_fixed_hardware_preferences() {
+        use super::super::HardwareApi;
+
+        let mut env = environment();
+        for (api, expected) in [
+            (HardwareApi::Auto, RETRO_HW_CONTEXT_VULKAN),
+            (HardwareApi::Vulkan, RETRO_HW_CONTEXT_VULKAN),
+            (HardwareApi::GlCore, RETRO_HW_CONTEXT_NONE),
+        ] {
+            env.api = api;
+            let mut preferred = RETRO_HW_CONTEXT_OPENGL_CORE;
+            // SAFETY: One writable API tag, initialized to a distinct sentinel.
+            let flexible = unsafe {
+                env.command(
+                    None,
+                    false,
+                    RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER,
+                    (&raw mut preferred).cast(),
+                )
+            };
+            assert_eq!((preferred, flexible), (expected, false));
+        }
+    }
+
+    #[cfg(vulkan_host)]
+    #[test]
+    fn vulkan_only_host_rejects_gl_without_committing_a_context() {
+        use super::super::HardwareApi;
+
+        let mut env = environment();
+        // Android's default must work without the embedder setting a driver.
+        if cfg!(gl_host) {
+            env.api = HardwareApi::Vulkan;
+        }
+        env.loading = true;
+        let mut preferred = RETRO_HW_CONTEXT_NONE;
+        unsafe extern "C" fn reset() {}
+        // SAFETY: Zero is valid for all flags, integers and nullable callbacks.
+        let mut request: retro_hw_render_callback = unsafe { std::mem::zeroed() };
+        request.context_reset = Some(reset);
+        let mut interface = std::ptr::null::<c_void>();
+        // SAFETY: The preference and interface have writable output slots.
+        // SET borrows a live descriptor. None of these probes needs a driver.
+        unsafe {
+            assert!(!env.command(
+                None,
+                false,
+                RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER,
+                (&raw mut preferred).cast()
+            ));
+            assert_eq!(preferred, RETRO_HW_CONTEXT_VULKAN);
+            for kind in [RETRO_HW_CONTEXT_OPENGL_CORE, RETRO_HW_CONTEXT_OPENGLES3] {
+                request.context_type = kind;
+                assert!(!env.command(
+                    None,
+                    false,
+                    RETRO_ENVIRONMENT_SET_HW_RENDER,
+                    (&raw mut request).cast()
+                ));
+            }
+            request.context_type = RETRO_HW_CONTEXT_VULKAN;
+            request.context_reset = None;
+            assert!(!env.command(
+                None,
+                false,
+                RETRO_ENVIRONMENT_SET_HW_RENDER,
+                (&raw mut request).cast()
+            ));
+            assert!(!env.command(
+                None,
+                false,
+                RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE,
+                (&raw mut interface).cast()
+            ));
+        }
+        assert!(env.hardware.is_none());
+        assert!(request.get_current_framebuffer.is_none());
+        assert!(request.get_proc_address.is_none());
     }
 
     #[cfg(all(target_os = "linux", feature = "gpu"))]

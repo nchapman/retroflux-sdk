@@ -54,13 +54,11 @@ fn kind(api: Api) -> u32 {
 }
 
 fn supported(api: Api) -> bool {
-    if !cfg!(any(target_os = "linux", target_os = "macos")) {
-        return false;
-    }
+    let desktop = cfg!(any(target_os = "linux", target_os = "macos"));
     match api {
-        Api::Gl(_) => cfg!(feature = "gl"),
-        Api::Gles(_) => cfg!(feature = "gles"),
-        Api::Vulkan(_) => cfg!(feature = "vulkan"),
+        Api::Gl(_) => desktop && cfg!(feature = "gl"),
+        Api::Gles(_) => desktop && cfg!(feature = "gles"),
+        Api::Vulkan(_) => (desktop || cfg!(target_os = "android")) && cfg!(feature = "vulkan"),
     }
 }
 

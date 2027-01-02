@@ -68,7 +68,7 @@ pub(super) fn invoke<T>(
     if !ACTIVE.get().is_null() {
         return Err(CoreError::Callback("nested core operation"));
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(gl_host)]
     let _current = env.hardware.as_ref().map(|hw| hw.bind()).transpose()?;
     let mut route = Route {
         env,
@@ -151,14 +151,14 @@ pub(super) unsafe extern "C" fn environment(cmd: u32, data: *mut c_void) -> bool
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(vulkan_host)]
 pub(super) unsafe extern "C" fn framebuffer() -> usize {
     dispatch(0, |r| {
         Ok(r.env.hardware.as_ref().map_or(0, |hw| hw.framebuffer()))
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(vulkan_host)]
 pub(super) unsafe extern "C" fn proc_address(
     symbol: *const std::ffi::c_char,
 ) -> retro_proc_address_t {
@@ -181,7 +181,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             return Ok(());
         };
         if data.is_null() {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(vulkan_host)]
             if let Some(hw) = &r.env.hardware {
                 hw.repeat()?;
             }
@@ -213,7 +213,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 Err("unavailable or unnegotiated duplicate frame")
             };
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(vulkan_host)]
         if data.addr() == usize::MAX
             && let Some(hw) = &mut r.env.hardware
         {
@@ -257,18 +257,18 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 r.env.has_video = true;
                 return Ok(());
             }
-            #[cfg(feature = "gpu")]
+            #[cfg(gpu_output)]
             let external = hw.render(width, height).unwrap_or_else(|error| {
                 retroflux_core::log!("Hardware video: {error}");
                 None
             });
-            #[cfg(feature = "gpu")]
+            #[cfg(gpu_output)]
             let shared = external
                 .as_ref()
                 .is_some_and(|frame| host.video.submit_external(frame));
-            #[cfg(not(feature = "gpu"))]
+            #[cfg(not(gpu_output))]
             let shared = false;
-            #[cfg(feature = "gpu")]
+            #[cfg(gpu_output)]
             if !shared && r.env.require_gpu {
                 let reason = "required GPU frame transfer unavailable";
                 // An external lease, even if declined, has consumed the work.
@@ -281,9 +281,9 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             // Only untransferred frames can finish here. Even a declined
             // display lease has queued the source work; never resubmit it or
             // treat that asynchronous handoff as synchronous completion.
-            #[cfg(feature = "gpu")]
+            #[cfg(gpu_output)]
             let untransferred = external.is_none();
-            #[cfg(not(feature = "gpu"))]
+            #[cfg(not(gpu_output))]
             let untransferred = true;
             // Compatibility probes intentionally exercise the full transfer.
             if untransferred && r.env.report.is_none() && host.video.accepts_without_pixels() {
@@ -294,7 +294,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
             }
             if !shared {
                 let scratch = &mut r.env.video_scratch;
-                #[cfg(feature = "gpu")]
+                #[cfg(gpu_output)]
                 if let Some(frame) = external {
                     // The Vulkan source may have returned to the core already.
                     // A declining sink must read the display lease, not the source.
@@ -307,7 +307,7 @@ pub(super) unsafe extern "C" fn video(data: *const c_void, width: u32, height: u
                 } else {
                     hw.read(width, height, scratch)?;
                 }
-                #[cfg(not(feature = "gpu"))]
+                #[cfg(not(gpu_output))]
                 hw.read(width, height, scratch)?;
                 host.video.submit_frame(VideoFrame {
                     data: &r.env.video_scratch,

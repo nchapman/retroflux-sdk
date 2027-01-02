@@ -112,7 +112,7 @@ impl LibretroCore {
     ) -> Result<LibretroSession, CoreError> {
         let mut env = Environment::new(directories, options)?;
         env.path = self.path.clone();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(vulkan_host)]
         {
             env.api = self.api;
             env.reject_software_gpu = self.reject_software_gpu;
@@ -360,7 +360,7 @@ impl LibretroSession {
             }
         }
         self.configure(host)?;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(vulkan_host)]
         if let Some(hardware) = self.env.hardware.take() {
             let geometry = self.env.av.expect("configured AV").geometry;
             let negotiation = self.env.negotiation;
@@ -915,7 +915,7 @@ impl LibretroSession {
 
     fn teardown(&mut self, mut host: Option<&mut Host<'_>>) -> Result<(), CoreError> {
         let mut result = callbacks::check_thread().and(self.drain_video());
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(vulkan_host)]
         {
             if let Some(destroy) = self
                 .env
@@ -990,7 +990,7 @@ impl LibretroSession {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(vulkan_host)]
 fn prepare_hardware<H, T>(
     env: &mut Environment,
     mut host: Option<&mut Host<'_>>,
@@ -1010,7 +1010,7 @@ fn prepare_hardware<H, T>(
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(vulkan_host)]
 fn release_hardware<H>(
     env: &mut Environment,
     host: Option<&mut Host<'_>>,
@@ -1249,7 +1249,7 @@ impl Drop for LibretroSession {
 mod tests {
     use super::*;
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(vulkan_host)]
     #[test]
     fn hardware_hooks_route_queries_during_prepare_and_cleanup() {
         use std::cell::Cell;
