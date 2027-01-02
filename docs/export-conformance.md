@@ -32,6 +32,8 @@ repeated initialization. This is not a sandbox or a timeout.
   below. It requires ordinary states too. Leave it off for Basic cores like
   Pulse.
 - `--require-rollback` includes those checks and tests [corrected input replay](#corrected-input-replay).
+- `--require-live-ram` explicitly authorizes [live RAM edits](#live-ram) on
+  a separate load. Do not use it on read-only or unknown cores.
 
 ## What a pass means
 
@@ -72,6 +74,24 @@ This is a short self-check, not evidence of accuracy, reference parity or
 RetroArch compatibility. It doesn't control [external clocks](rtc-verification.md)
 or test every state or input. For checks on a chosen native route, see
 [native conformance](conformance.md).
+
+## Live RAM
+
+Use `--require-live-ram` **only** when both standard system and video RAM
+IDs are exclusively writable between calls and support arbitrary byte edits.
+The libretro descriptor alone doesn't guarantee that. The flag requires
+ordinary states and a full, flagged, explicit zero-offset descriptor for
+each chip. This deliberately excludes valid split, partial or inferred maps.
+
+Lab compares the two [mapping identities](sdk-memory.md) at load, after N
+neutral steps, after restores and after reset. It edits the first and last
+byte of each chip through the standard IDs, re-queries the full regions and
+checks both the original and edited snapshots by restoring each one. Live
+edits must not change persistent storage. The additional run does not affect
+main-run counts. The optional JSON object `live_ram` reports `status`,
+`system_bytes` and `video_bytes`. A pass does not prove guest address
+translation or that the CPU consumed the edits. Use the
+[RetroArch helper probe](retroarch-pilots.md) for those checks.
 
 ## Temporary checkpoints
 

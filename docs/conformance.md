@@ -235,7 +235,7 @@ mise exec -- python3 -B tools/rollback/check.py --gb ../retroflux-gb --nes ../re
 ```
 
 The probe exchanges step-60 checkpoints in both directions, corrects three
-predictions and compares state, system RAM, battery, RTC (GB), pixels and
+predictions and compares state, system and video RAM, battery, RTC (GB), pixels and
 audio through step 72. It tests the ports' **pinned SDK**, not an unpinned
 workspace build. Compare compiled exports separately with Lab.
 [SDK CI](../.github/workflows/ci.yml) runs the codec, conformance and export
@@ -245,6 +245,9 @@ That checks the SDK fixtures, not your port's format.
 [RetroArch at 69a4f0e](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/network/netplay/netplay_frontend.c#L3902-L3966)
 also restores and re-simulates corrected inputs. This native test uses SDK
 states, not RetroArch's [netplay container](https://github.com/libretro/RetroArch/blob/69a4f0ea1e8aaf442ae4858f2e7f2b31a1776576/network/netplay/netplay_frontend.c#L7733-L7770).
+
+For timing, allocation counts and checkpoint sizes, see the
+[native state benchmark](state-bench.md).
 
 ## Reject invalid state without partial mutation
 

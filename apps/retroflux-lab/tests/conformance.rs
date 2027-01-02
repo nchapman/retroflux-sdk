@@ -79,6 +79,28 @@ fn pulse_reports_only_main_run_counts_and_keeps_changing_save_ram() {
 }
 
 #[test]
+fn live_ram_requires_both_mappings_and_round_trips_frontend_edits() {
+    let report = passed(diagnostic("state-live", 2).arg("--require-live-ram"));
+    assert_eq!(
+        report["live_ram"],
+        json!({"status":"passed", "system_bytes":1, "video_bytes":1})
+    );
+    assert!(
+        passed(&mut diagnostic("state-live-stale", 2))
+            .get("live_ram")
+            .is_none()
+    );
+    for (scenario, reason) in [
+        ("state-memory", "missing full RAM descriptor"),
+        ("state-live-offset", "missing full RAM descriptor"),
+        ("state-live-stale", "restore lost live RAM edits"),
+        ("state-live-moved", "missing full RAM descriptor"),
+    ] {
+        failed(diagnostic(scenario, 2).arg("--require-live-ram"), reason);
+    }
+}
+
+#[test]
 fn explicit_content_is_loaded_without_reporting_paths_or_creating_sidecars() {
     let root = support::TestDir::new("export-conformance");
     let file = root.0.join("private-test.pulse");

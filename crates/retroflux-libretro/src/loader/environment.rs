@@ -41,6 +41,20 @@ impl FastForwardOverride {
     }
 }
 
+// Retain only numeric identities, never a pointer to dereference. The map
+// header, array and names may all be temporary callback arguments.
+pub(super) struct RamSpan {
+    address: usize,
+    len: usize,
+    flags: u64,
+}
+
+impl RamSpan {
+    pub(super) fn matches(&self, address: usize, len: usize, flag: u32) -> bool {
+        self.address == address && self.len == len && self.flags & u64::from(flag) != 0
+    }
+}
+
 /// All storage handed to the core lives through retro_deinit. Moving a CString
 /// (including by rehashing the table) does not move its character buffer.
 pub(super) struct Environment {
@@ -67,6 +81,7 @@ pub(super) struct Environment {
     pub(super) fast_forward_override: Option<FastForwardOverride>,
     pub(super) no_game: bool,
     pub(super) supports_achievements: Option<bool>,
+    pub(super) ram_spans: Vec<RamSpan>,
     pub(super) performance_level: Option<u32>,
     pub(super) content_overrides: Option<ContentOverrides>,
     pub(super) subsystems: Vec<super::Subsystem>,
@@ -159,6 +174,7 @@ impl Environment {
             fast_forward_override: None,
             no_game: false,
             supports_achievements: None,
+            ram_spans: Vec::new(),
             performance_level: None,
             content_overrides: None,
             // SAFETY: The no-game descriptor contains only null pointers, zero size and false flags.
@@ -613,6 +629,33 @@ impl Environment {
                 }
                 RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL => {
                     self.performance_level = Some(data.cast::<u32>().read());
+                }
+                RETRO_ENVIRONMENT_SET_MEMORY_MAPS => {
+                    self.ram_spans.clear();
+                    let map = data.cast::<retro_memory_map>().read();
+                    if map.num_descriptors == 0 {
+                        return true;
+                    }
+                    if map.descriptors.is_null() || map.num_descriptors > 4096 {
+                        return false;
+                    }
+                    let descriptors =
+                        std::slice::from_raw_parts(map.descriptors, map.num_descriptors as usize);
+                    for descriptor in descriptors {
+                        // Only explicit, zero-offset spans can witness the full
+                        // standard buffer without inferring address masks.
+                        if descriptor.offset == 0
+                            && descriptor.len != 0
+                            && !descriptor.ptr.is_null()
+                            && descriptor.flags & u64::from(RETRO_MEMDESC_CONST) == 0
+                        {
+                            self.ram_spans.push(RamSpan {
+                                address: descriptor.ptr.addr(),
+                                len: descriptor.len,
+                                flags: descriptor.flags,
+                            });
+                        }
+                    }
                 }
                 RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS => {
                     self.supports_achievements = Some(data.cast::<bool>().read());

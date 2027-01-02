@@ -2,6 +2,7 @@
 mod abi;
 mod capabilities;
 mod hardware;
+mod live_ram;
 mod observe;
 mod options;
 mod subsystem;
@@ -389,6 +390,11 @@ extern "C" fn retro_get_system_av_info(out: *mut AvInfo) {
 extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
     // Cell permits frontend writes between calls without borrowing Core.
     with_core(|core| match id {
+        RETRO_MEMORY_SYSTEM_RAM | RETRO_MEMORY_VIDEO_RAM
+            if core.scenario.starts_with("state-live") =>
+        {
+            live_ram::data(core, id)
+        }
         257..=259 if core.scenario.starts_with("save-subsystem") => {
             SAVE_RAM.with(|ram| ram[(id - 256) as usize].as_ptr().cast())
         }
@@ -424,6 +430,11 @@ extern "C" fn retro_get_memory_size(id: u32) -> usize {
         257..=259 if core.scenario.starts_with("save-subsystem") => {
             trace(&format!("memory={id}"));
             usize::from(!(id == 258 && core.frame > 0 && core.scenario == "save-subsystem-resize"))
+        }
+        RETRO_MEMORY_SYSTEM_RAM | RETRO_MEMORY_VIDEO_RAM
+            if core.scenario.starts_with("state-live") =>
+        {
+            1
         }
         RETRO_MEMORY_SAVE_RAM if core.scenario.starts_with("save-subsystem") => 1,
         RETRO_MEMORY_SYSTEM_RAM if core.scenario == "diff-missing" && core.frame == 2 => 0,

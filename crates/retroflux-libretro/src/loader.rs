@@ -48,7 +48,9 @@ pub use hardware::gles::{GlesFences, GlesOutput};
 pub use input::{ControllerType, InputDescriptor};
 pub use options::{CoreOption, CoreOptionCategory};
 pub use report::CompatibilityReport;
-pub use session::{Checkpoint, CheckpointKind, Directories, LibretroSession, MemoryRegion};
+pub use session::{
+    Checkpoint, CheckpointKind, Directories, LibretroSession, MemoryRegion, RamMapping,
+};
 
 // A library may register process-lifetime hooks even before retro_init.
 // Keep mappings (including rejected plugins) until exit, but don't acquire

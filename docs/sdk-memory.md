@@ -155,6 +155,19 @@ Run the native and generated-ABI fixtures with:
 mise exec -- cargo test --release -p retroflux-sdk -p retroflux-libretro-export --test live_memory
 ```
 
-These test the SDK and exporter, not a loader, an achievement service or a
-Lab address-map consumer. Existing Lab observation reads are not a test of
-retained pointers.
+These test the SDK and exporter. For a compiled library, run
+[Lab's opt-in RAM probe](export-conformance.md#live-ram) and check
+[RetroArch's address translation](retroarch-pilots.md). In RetroArch
+`826f279`, [cheat search](https://github.com/libretro/RetroArch/blob/826f279e7aed41dce7687637e26ad0faf7920251/cheat_manager.c#L1237-L1271)
+does add the offset. Flag a whole chip only once to avoid scanning aliases.
+
+On import, `LibretroSession::ram_mapping` checks the standard ID against an
+explicit full-size, nonconstant, offset-zero descriptor with the corresponding
+RAM flag. The loader accepts up to 4096 descriptors per publication and
+copies only span metadata during the callback. Compare the opaque identities
+from the same load to detect moves or resizes. `read_memory` remains a copy;
+neither method dereferences a descriptor pointer or resolves guest addresses.
+For explicitly writable trusted cores only, unsafe `write_mapped_byte` checks
+load identity, bounds and mapping again before writing through a freshly
+queried **standard ID**. A descriptor is not permission to write. Ordinary
+observation, diff and seek never perform this edit.

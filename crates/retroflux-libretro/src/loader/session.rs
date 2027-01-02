@@ -74,7 +74,31 @@ pub enum MemoryRegion {
     Rtc = RETRO_MEMORY_RTC,
 }
 
+/// Identity of a full system/video RAM mapping for one load. Contains no
+/// dereferenceable pointer. Comparing two queries detects moved or resized RAM.
+pub struct RamMapping {
+    owner: Rc<()>,
+    region: MemoryRegion,
+    address: usize,
+    size: usize,
+}
+
+impl PartialEq for RamMapping {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.owner, &other.owner)
+            && self.region == other.region
+            && self.address == other.address
+            && self.size == other.size
+    }
+}
+
+impl Eq for RamMapping {}
+
 enum MemoryTransfer<'a> {
+    Mapped(
+        MemoryRegion,
+        &'a mut dyn FnMut(*mut u8, usize) -> Result<(), CoreError>,
+    ),
     Size,
     Snapshot(MemoryRegion, &'a mut Vec<u8>),
     Read(&'a mut [u8]),
@@ -844,6 +868,72 @@ impl LibretroSession {
         Ok(bytes)
     }
 
+    /// Require a nonconstant, zero-offset, explicit full-span descriptor
+    /// with the matching RAM flag and standard memory ID base address. This
+    /// checks aliasing, not address decoding or permission to modify memory.
+    pub fn ram_mapping(
+        &mut self,
+        host: &mut Host<'_>,
+        region: MemoryRegion,
+    ) -> Result<RamMapping, CoreError> {
+        let mut address = 0;
+        let size = self.transfer_memory(
+            host,
+            region as u32,
+            MemoryTransfer::Mapped(region, &mut |data, _| {
+                address = data.addr();
+                Ok(())
+            }),
+        )?;
+        Ok(RamMapping {
+            owner: self.instance.clone(),
+            region,
+            address,
+            size,
+        })
+    }
+
+    /// Write one byte through a freshly queried standard ID, never the descriptor pointer.
+    ///
+    /// # Safety
+    /// The caller must know that the core allows arbitrary frontend edits
+    /// to this standard RAM region between calls, including exclusive write
+    /// access to the returned bytes. The descriptor alone does not promise this.
+    pub unsafe fn write_mapped_byte(
+        &mut self,
+        host: &mut Host<'_>,
+        mapping: &RamMapping,
+        offset: usize,
+        value: u8,
+    ) -> Result<(), CoreError> {
+        let region = mapping.region;
+        if self.state != State::Active || !Rc::ptr_eq(&self.instance, &mapping.owner) {
+            return Err(CoreError::Memory(
+                region,
+                "mapping not from this active load",
+            ));
+        }
+        if offset >= mapping.size {
+            return Err(CoreError::Memory(region, "write outside mapped RAM"));
+        }
+        self.transfer_memory(
+            host,
+            region as u32,
+            MemoryTransfer::Mapped(region, &mut |data, size| {
+                if data.addr() != mapping.address || size != mapping.size {
+                    return Err(CoreError::Memory(
+                        region,
+                        "RAM mapping changed before write",
+                    ));
+                }
+                // SAFETY: Explicit caller guarantee, same region and checked index.
+                unsafe { data.add(offset).write(value) };
+                Ok(())
+            }),
+        )?;
+        Ok(())
+    }
+
     /// Reacquire the region for each transfer. Never retain pointers over
     /// another export, including a second memory query.
     fn transfer_memory(
@@ -871,6 +961,9 @@ impl LibretroSession {
             }
         }
         transfer.check_size(size)?;
+        if size == 0 && matches!(transfer, MemoryTransfer::Mapped(..)) {
+            return Err(transfer.invalid("missing standard RAM"));
+        }
         if size != 0 {
             let data = invoke(&mut self.env, Some(host), false, || {
                 // SAFETY: Query the same region on the owner thread.
@@ -888,9 +981,26 @@ impl LibretroSession {
                 }
                 return Err(transfer.invalid("nonempty region has a null pointer"));
             }
-            // SAFETY: The open contract guarantees initialized readable bytes
-            // until the next export. Only persistent regions support restoration.
-            unsafe { transfer.apply(data.cast(), size) };
+            if let MemoryTransfer::Mapped(region, access) = transfer {
+                let flag = match region {
+                    MemoryRegion::SystemRam => sys::RETRO_MEMDESC_SYSTEM_RAM,
+                    MemoryRegion::VideoRam => sys::RETRO_MEMDESC_VIDEO_RAM,
+                    _ => return Err(CoreError::Memory(region, "expected system or video RAM")),
+                };
+                if !self
+                    .env
+                    .ram_spans
+                    .iter()
+                    .any(|span| span.matches(data.addr(), size, flag))
+                {
+                    return Err(CoreError::Memory(region, "missing full RAM descriptor"));
+                }
+                access(data.cast(), size)?;
+            } else {
+                // SAFETY: The open contract guarantees initialized readable bytes
+                // until the next export. Only persistent regions support restoration.
+                unsafe { transfer.apply(data.cast(), size) };
+            }
         }
         self.state = state;
         Ok(size)
@@ -1264,7 +1374,9 @@ impl Session for LibretroSession {
 impl MemoryTransfer<'_> {
     fn invalid(&self, reason: &'static str) -> CoreError {
         match self {
-            MemoryTransfer::Snapshot(region, _) => CoreError::Memory(*region, reason),
+            MemoryTransfer::Mapped(region, _) | MemoryTransfer::Snapshot(region, _) => {
+                CoreError::Memory(*region, reason)
+            }
             _ => CoreError::SaveRam(reason),
         }
     }
@@ -1289,6 +1401,7 @@ impl MemoryTransfer<'_> {
     /// for restores, and disjoint from any matching-length transfer buffer.
     unsafe fn apply(self, data: *mut u8, size: usize) {
         match self {
+            Self::Mapped(..) => unreachable!("handled with the current map"),
             Self::Size => {}
             Self::Restore(bytes) => {
                 // SAFETY: Only restores require exclusive writable core memory.

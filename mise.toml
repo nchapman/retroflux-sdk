@@ -18,6 +18,14 @@ run = [
     "python3 -B tools/check_docs.py",
 ]
 
+[tasks."state:check"]
+description = "Exchange public checkpoints between native and wasm32 peers from two trusted ports"
+run = "python3 -B tools/rollback/check.py"
+
+[tasks."state:bench"]
+description = "Measure capture and restore with the local SDK and two trusted ports"
+run = "python3 -B tools/rollback/state_bench.py"
+
 [tasks."dsp:check"]
 description = "Check DSP arithmetic, queue contracts and steady-state allocations"
 run = [
@@ -137,7 +145,8 @@ description = "Check SDK, Lab, Pulse and emulator tooling without private inputs
 run = [
     { task = "docs:check" },
     "python3 -B tools/test_native_bench.py",
-    "python3 -B -m unittest tools.rollback.test_check",
+    "python3 -B -m unittest tools.rollback.test_check tools.rollback.test_state_bench",
+    "rustfmt --edition 2024 --check tools/rollback/*.rs tools/gb-inspect/main.rs",
     "python3 -B -m unittest discover -s tools/native -t .",
     { task = "dsp:check" },
     "python3 -B -m unittest discover -s tools/cpu_gate -t .",

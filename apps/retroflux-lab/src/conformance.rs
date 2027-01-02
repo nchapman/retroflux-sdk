@@ -1,4 +1,5 @@
 //! Exercise a trusted software export through the public loader, not the native SDK.
+mod live_ram;
 mod rollback;
 
 use std::path::{Path, PathBuf};
@@ -61,6 +62,12 @@ pub(super) fn command() -> Command {
                 .help("Require checkpoints and visible and muted rollback (correct three frames of player 1 A after step N)"),
         )
         .arg(
+            Arg::new("require-live-ram")
+                .long("require-live-ram")
+                .action(ArgAction::SetTrue)
+                .help("Authorize system and video RAM writes on a trusted writable core; require full mappings and restore"),
+        )
+        .arg(
             Arg::new("require-state")
                 .long("require-state")
                 .action(ArgAction::SetTrue)
@@ -105,6 +112,12 @@ pub(super) fn run(args: &ArgMatches) -> AppResult<()> {
     })?;
     if args.get_flag("require-rollback") {
         report["rollback"] = rollback::check(args)?;
+    }
+    if args.get_flag("require-live-ram") {
+        let frames = *args.get_one::<u32>("frames").expect("defaulted by clap");
+        report["live_ram"] = with_session(args, |session, probe| {
+            live_ram::check(session, probe, frames)
+        })?;
     }
     println!("{report}");
     Ok(())

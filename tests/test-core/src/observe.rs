@@ -48,6 +48,10 @@ pub(super) fn enabled(scenario: &str) -> bool {
             | "state-disc"
             | "state-playlist"
             | "state-skip-video"
+            | "state-live"
+            | "state-live-offset"
+            | "state-live-moved"
+            | "state-live-stale"
             | "state-memory"
             | "state-memory-transient"
             | "state-memory-late"
@@ -244,6 +248,9 @@ impl Core {
         self.frame = self.observation.first_disc;
         self.observation.previous_frame = false;
         self.observation.loaded = loaded;
+        if loaded && self.scenario.starts_with("state-live") {
+            super::live_ram::publish(self);
+        }
         self.observation.restored = false;
         trace(&format!("content mode={mode} loaded={loaded}"));
         loaded
@@ -483,6 +490,9 @@ extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
             && size >= size_of::<State>();
         if accepted {
             let mut state = core.frame;
+            if core.scenario.starts_with("state-live") {
+                state = super::live_ram::capture(state);
+            }
             if core.scenario.starts_with("state-context-checkpoints") {
                 let mut context = 0u32;
                 core.request(GET_SAVESTATE_CONTEXT, &mut context);
@@ -529,6 +539,9 @@ extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
         {
             // SAFETY: The frontend lends size initialized bytes. State has alignment 1.
             let mut frame = u32::from_le_bytes(unsafe { data.cast::<State>().read() });
+            if core.scenario.starts_with("state-live") {
+                frame = super::live_ram::restore(frame, core.scenario == "state-live-stale");
+            }
             let checkpoints = core.scenario.starts_with("state-context-checkpoints");
             if checkpoints {
                 core.observation.latched_a = frame >> 31 != 0;

@@ -58,7 +58,10 @@ impl Bytes {
         let mut state = vec![fill; size];
         session.serialize_for(CONTEXT, &mut state).unwrap();
         self.block(&state);
-        self.block(session.system_ram());
+        let map = session.memory_map().unwrap();
+        let view = map.view(session).unwrap();
+        self.block(&view.system_ram().bytes());
+        self.block(&view.video_ram().bytes());
         for storage in [session.battery(), session.rtc()] {
             assert!(storage.len() <= MAX_CHANNEL, "oversized storage");
             self.block(&storage.iter().map(|cell| cell.get()).collect::<Vec<_>>());

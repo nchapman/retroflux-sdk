@@ -36,19 +36,20 @@ def sdk_revision(core, path):
     return sdk['rev']
 
 
-def build(work, ports):
+def prepare(work, ports, *, name, main, wasm=False, extra=''):
     revisions = {sdk_revision(core, path) for core, path in ports.items()}
     if len(revisions) != 1:
         raise ValueError('GB and NES must pin the same SDK revision')
     revision = revisions.pop()
-    print(f'Building peers at SDK {revision}', flush=True)
+    print(f'Building diagnostics at SDK {revision}', file=sys.stderr, flush=True)
     # Cargo runs outside the supplied workspaces, including for the two locked generators.
     env = dict(os.environ, CARGO_TARGET_DIR=str(work / 'target'), CARGO_NET_OFFLINE='true')
 
     def cargo(*args):
-        subprocess.run(['cargo', '--quiet', *args], cwd=work, env=env, check=True, timeout=600)
+        subprocess.run(['cargo', '--quiet', *args], cwd=work, env=env, stdout=sys.stderr,
+                       check=True, timeout=600)
 
-    dependencies = []
+    dependencies = [f'retroflux-sdk = {{ git = "{SDK}", rev = "{revision}" }}']
     for core, path in ports.items():
         cargo('run', '--locked', '--release', '--example', 'conformance',
               '--manifest-path', path / 'Cargo.toml', '--',
@@ -57,19 +58,24 @@ def build(work, ports):
         dependencies.append(f'retroflux-{core} = {{ path = {quoted} }}')
 
     (work / 'src').mkdir()
-    for source in ('main.rs', 'lib.rs'):
-        shutil.copyfile(HERE / source, work / 'src' / source)
+    shutil.copyfile(HERE / main, work / 'src/main.rs')
+    if wasm:
+        shutil.copyfile(HERE / 'lib.rs', work / 'src/lib.rs')
+    library = '[lib]\ncrate-type = ["cdylib", "rlib"]' if wasm else ''
     (work / 'Cargo.toml').write_text(f'''[workspace]
 [package]
-name = "peer"
+name = "{name}"
 version = "0.0.0"
 edition = "2024"
 publish = false
-[lib]
-crate-type = ["cdylib", "rlib"]
+{library}
 [dependencies]
-retroflux-sdk = {{ git = "{SDK}", rev = "{revision}" }}
-''' + '\n'.join(dependencies))
+''' + '\n'.join(dependencies) + '\n' + extra)
+    return cargo
+
+
+def build(work, ports):
+    cargo = prepare(work, ports, name='peer', main='main.rs', wasm=True)
     cargo('build', '--release', '--bin', 'peer')
     cargo('rustc', '--locked', '--release', '--lib', '--target', WASM,
           '--', '-C', 'link-arg=-zstack-size=8388608')
@@ -78,7 +84,7 @@ retroflux-sdk = {{ git = "{SDK}", rev = "{revision}" }}
 def trace(core, stream, end):
     result = {}
     for step in range(60, end + 1):
-        channels = ['state', 'system', 'battery', 'rtc']
+        channels = ['state', 'system', 'video_ram', 'battery', 'rtc']
         if step > 60:
             channels.extend(['pixels', 'audio'])
         for channel in channels:
@@ -107,7 +113,7 @@ def compare(label, expected, actual):
 
 
 def check_prediction(core, clean, predicted):
-    for channel in ('state', 'system', 'battery', 'rtc'):
+    for channel in ('state', 'system', 'video_ram', 'battery', 'rtc'):
         if predicted[60, channel] != clean[60, channel]:
             raise ValueError(f'{core}: independent load differed at step 60 {channel}')
     for channel in ('state', 'battery', 'rtc'):
