@@ -1,11 +1,17 @@
 """Exercise the stdin protocol without a frontend, GUI or downloaded content."""
 
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import hashlib
 import io
+import json
 import os
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from . import __main__ as runner, checks, latency, session
 from .checks import advance, mailbox, memory_map
 from .pilots import PILOTS
 from .session import Frontend
@@ -19,6 +25,73 @@ class PilotTests(unittest.TestCase):
         reader = os.fdopen(read, 'rb', buffering=0)
         self.addCleanup(reader.close)
         return Frontend(SimpleNamespace(stdin=io.BytesIO(), stdout=reader), None)
+
+    def test_cgb_cases_reject_dmg_map(self):
+        for case in runner.CASES:
+            frames = 30 if case == 'latency' else 5
+            ra = self.session(f'RUN_FRAMES {frames}\nc000\t2000\te000\t0\tsystem\trw\tlittle\t\n'.encode())
+            with self.subTest(case=case), patch.object(checks, 'launch', return_value=nullcontext(ra)), \
+                    patch.object(latency, 'launch', return_value=nullcontext(ra)), \
+                    self.assertRaisesRegex(RuntimeError, '40000'):
+                runner.pilot_case(case, None, None, PILOTS['gbc'], b'tracer')
+
+    def test_sandbox_denies_account_and_overridden_home(self):
+        with patch.dict(os.environ, HOME='/alternate'), \
+                patch('pwd.getpwuid', return_value=SimpleNamespace(pw_dir='/account')):
+            args = session.sandbox('/work')
+            self.assertIn('USER_HOME=/account', args)
+            self.assertIn('ENV_HOME=/alternate', args)
+            for name in ('USER_HOME', 'ENV_HOME'):
+                self.assertIn(f'(subpath (param "{name}"))', args[-1])
+
+    def test_missing_account_home_fails_closed(self):
+        with patch('pwd.getpwuid', side_effect=KeyError), self.assertRaisesRegex(RuntimeError, 'account home'):
+            session.sandbox('/work')
+
+    def test_wrong_staged_nightly_never_launches(self):
+        def substitute(command, **kwargs):
+            exe = command[-1] / 'Contents/MacOS/RetroArch'
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b'other nightly')
+
+        with tempfile.TemporaryDirectory() as tmp, patch('tempfile.TemporaryDirectory', return_value=nullcontext(tmp)), \
+                patch('subprocess.run', substitute), patch('subprocess.Popen') as spawn, \
+                self.assertRaisesRegex(RuntimeError, 'SHA-256'), session.start('app', b'core', None):
+            self.fail('unexpected launch')
+        spawn.assert_not_called()
+
+    def test_duplicate_cases_rejected_before_codesign(self):
+        errors = io.StringIO()
+        with patch('sys.platform', 'darwin'), patch.object(Path, 'is_file', return_value=True), \
+                patch('subprocess.run') as run, redirect_stderr(errors), self.assertRaises(SystemExit):
+            runner.main(['--app', 'app', 'pilots', '--gb', 'gb', '--case', 'states', '--case', 'states'])
+        self.assertIn('duplicate', errors.getvalue())
+        run.assert_not_called()
+
+    def test_gb_snapshot_shared_across_modes_and_cases(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('sys.platform', 'darwin'), \
+                patch('subprocess.run'), patch.object(latency, 'tracer', return_value=b'tracer'), \
+                redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
+            core = Path(tmp) / 'gb'
+            core.write_bytes(b'original')
+            exe = Path(tmp) / 'Contents/MacOS/RetroArch'
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+
+            def check(case, app, snapshot, pilot, tracer):
+                core.write_bytes(b'rebuilt')
+                self.assertEqual(snapshot, b'original')
+
+            with patch.object(runner, 'pilot_case', check):
+                runner.main(['--app', tmp, 'pilots', '--gb', str(core), '--case', 'states', '--case', 'latency'])
+            rows = [json.loads(line) for line in output.getvalue().splitlines()]
+            self.assertEqual(len(rows), 4)
+            for row in rows:
+                self.assertEqual(row['core_sha256'], hashlib.sha256(b'original').hexdigest())
+                if row['case'] == 'latency':
+                    self.assertEqual(row['tracer_sha256'], hashlib.sha256(b'tracer').hexdigest())
+                else:
+                    self.assertNotIn('tracer_sha256', row)
 
     def test_cartridges_match_the_three_qualified_images(self):
         for guest, expected in {

@@ -10,9 +10,9 @@ def require(actual, expected, label):
         raise RuntimeError(f'{label}: expected {expected!r}, got {actual!r}')
 
 
-def warmup(ra, pilot):
-    ra.run(5)
-    ra.expect('GET_STATUS', f'GET_STATUS PAUSED {re.escape(pilot.name)},probe')
+def warmup(ra, pilot, frames=5):
+    ra.run(frames)
+    memory_map(ra, pilot)
 
 
 def memory_map(ra, pilot):
@@ -43,7 +43,6 @@ def advance(ra, pilot, frames):
 def states(app, core, pilot):
     with launch(app, core, pilot.content()) as ra:
         warmup(ra, pilot)
-        memory_map(ra, pilot)
         ra.write(pilot.video, 0x37)
         mailbox(ra, pilot, 0x5a, 0x5a)
         require(ra.read(pilot.video, 1), b'\x37', 'video RAM')

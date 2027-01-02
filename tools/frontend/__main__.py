@@ -10,7 +10,7 @@ import sys
 
 from . import checks, latency
 from .pilots import PILOTS
-from .session import launch, start
+from .session import NIGHTLY_SHA256, launch, start
 
 
 CASES = ('states', 'rewind', 'frontend-cheat', 'core-cheat', 'latency')
@@ -25,16 +25,13 @@ SMOKE = {
 }
 
 
-def digest(path):
-    with path.open('rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
-
-
-def report(app_hash, core, content, guest, case, result):
-    print(json.dumps(dict(guest=guest, case=case, status='passed', result=result,
-                          frontend_sha256=app_hash, core_sha256=core,
-                          content_sha256=hashlib.sha256(content[1]).hexdigest() if content else None)),
-          flush=True)
+def report(core, content, guest, case, result, tracer=None):
+    row = dict(guest=guest, case=case, status='passed', result=result,
+               frontend_sha256=NIGHTLY_SHA256, core_sha256=hashlib.sha256(core).hexdigest(),
+               content_sha256=hashlib.sha256(content[1]).hexdigest() if content else None)
+    if tracer is not None:
+        row['tracer_sha256'] = hashlib.sha256(tracer).hexdigest()
+    print(json.dumps(row), flush=True)
 
 
 def smoke(app, core, guest, content):
@@ -62,9 +59,9 @@ def missing_bios(app, core, content):
     return {'firmware': 'scph5501.bin', 'booted': False}
 
 
-def pilot_case(case, app, core, pilot):
+def pilot_case(case, app, core, pilot, tracer):
     if case == 'latency':
-        return latency.check(app, core, pilot)
+        return latency.check(app, core, pilot, tracer)
     if case in ('core-cheat', 'frontend-cheat'):
         return checks.cheats(app, core, pilot, native=case == 'core-cheat')
     return {'states': checks.states, 'rewind': checks.rewind}[case](app, core, pilot)
@@ -92,6 +89,8 @@ def main(argv=None):
     if not exe.is_file():
         parser.error('pass the path to a trusted RetroArch.app')
     if args.command == 'pilots':
+        if args.case and len(set(args.case)) != len(args.case):
+            parser.error('duplicate --case')
         if not (args.gb or args.nes):
             parser.error('specify --gb and/or --nes')
     elif args.command == 'smoke':
@@ -103,26 +102,30 @@ def main(argv=None):
     try:
         subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app],
                        check=True, timeout=60)
-        app_hash = digest(exe)
         if args.command == 'psx-missing-bios':
+            core = args.core.read_bytes()
             content = ('bin', bytes(2352 * 16))
-            core_hash = digest(args.core)
-            result = missing_bios(app, args.core, content)
-            report(app_hash, core_hash, content, 'psx', 'missing-bios', result)
+            result = missing_bios(app, core, content)
+            report(core, content, 'psx', 'missing-bios', result)
         elif args.command == 'smoke':
+            core = args.core.read_bytes()
             content = (ext, args.diagnostic.read_bytes()) if ext else None
-            core_hash = digest(args.core)
-            result = smoke(app, args.core, args.guest, content)
-            report(app_hash, core_hash, content, args.guest, 'smoke', result)
+            result = smoke(app, core, args.guest, content)
+            report(core, content, args.guest, 'smoke', result)
         else:
+            # Snapshot once, including the shared DMG/CGB binary.
+            cores = {path: path.read_bytes() for path in {args.nes, args.gb} if path}
+            cases = args.case or CASES
+            wrapper = latency.tracer() if 'latency' in cases else None
             for guest, pilot in PILOTS.items():
-                core = args.nes if guest == 'nes' else args.gb
-                if core:
-                    core_hash = digest(core)
-                    for case in args.case or CASES:
+                path = args.nes if guest == 'nes' else args.gb
+                if path:
+                    core = cores[path]
+                    for case in cases:
                         print(f'Checking {guest}/{case}', file=sys.stderr)
-                        result = pilot_case(case, app, core, pilot)
-                        report(app_hash, core_hash, pilot.content(), guest, case, result)
+                        tracer = wrapper if case == 'latency' else None
+                        result = pilot_case(case, app, core, pilot, tracer)
+                        report(core, pilot.content(), guest, case, result, tracer)
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as exc:
         parser.exit(1, f'RetroArch qualification failed: {exc}\n')
 

@@ -226,6 +226,8 @@ impl LibretroCore {
     /// and lifetimes. In particular, command arguments must be valid for the
     /// command, pixel rows and interleaved samples must be readable and immutable
     /// during submission, and frontend strings must not be modified or freed.
+    /// The code passed to `retro_cheat_set` is readable only until that call
+    /// returns. The core must copy any code it needs to retain.
     /// Serialization must leave initialized bytes on success. State buffers
     /// are valid only for the synchronous call; restore input is read-only.
     /// Non-null standard and subsystem memory regions must provide the reported count of

@@ -1,6 +1,7 @@
 """Opt-in loopback rollback check. Never host with a stock RetroArch executable."""
 
 import argparse
+from collections import Counter
 from contextlib import ExitStack
 import hashlib
 import json
@@ -41,7 +42,53 @@ def controller_rom(pilot):
     return bytes(rom)
 
 
-def evidence(host, client):
+class Trace:
+    def __init__(self, fd):
+        self.fd = fd
+        self.pending = b''
+        self.counts = Counter()
+
+    def drain(self):
+        # The parent holds O_RDWR: exhaustion is EAGAIN, not EOF.
+        while True:
+            try:
+                data = os.read(self.fd, 32768)
+            except BlockingIOError:
+                return
+            if not data:
+                return
+            lines = (self.pending + data).split(b'\n')
+            self.pending = lines.pop()
+            if len(self.pending) > 512:
+                raise RuntimeError('oversized wrapper event')
+            for line in lines:
+                event = re.fullmatch(rb'\S+ \S+ (retained|save|restore|replay) \d+ \d+ -?\d+', line)
+                if not event:
+                    raise RuntimeError(f'invalid wrapper event: {line!r}')
+                self.counts[event[1].decode()] += 1
+
+    def finish(self):
+        self.drain()
+        if self.pending:
+            raise RuntimeError('truncated wrapper event')
+        return self.counts
+
+
+def joined(host, client, player):
+    def players(log):
+        return re.findall(r'^\[INFO\] \[Netplay\] (\S+) (?:have|has) joined as player (\d+)'
+                          r'(?: \(ping: \d+ ms\))?$', log, re.M)
+
+    require(players(host), [('You', '1'), ('client', str(player))], 'host joins')
+    require(players(client), [('You', str(player))], 'client join')
+    # 26292d0e9 netplay_get_cmd logs accepted host states, unlike FORCE_REWIND
+    # which can also be set by a mode change.
+    loads = re.findall(r"^\[INFO\] \[Netplay\] Loaded the host's state at frame (\d+)\.$", client, re.M)
+    require(len(loads), 1, 'client state loads')
+    return int(loads[0])
+
+
+def evidence(host, client, loaded, host_trace, client_trace):
     """Correlate transmitted, received and actually compared CRCs, not just clean logs."""
     def events(log, kind):
         return [(int(f), int(v, 16)) for f, v in re.findall(
@@ -49,7 +96,7 @@ def evidence(host, client):
 
     corrections = []
     replayed = 0
-    for log, forced in ((host, 0), (client, 1)):
+    for log, forced, trace in ((host, 0, host_trace), (client, 1, client_trace)):
         summaries = re.findall(r'^\[RFX\] corrections=(\d+) restores=(\d+) forced=(\d+) '
                                r'failures=(\d+) replayed=(\d+) dropped=(\d+)$', log, re.M)
         require(len(summaries), 1, 'netplay teardown')
@@ -58,6 +105,12 @@ def evidence(host, client):
         restores = events(log, 'FORCED_RESTORE')
         require((loads, syncs, failures, dropped), (count + forced, forced, 0, 0), 'state transfers')
         require((len(changes), len(restores)), (count, forced), 'restore events')
+        require((trace['restore'], trace['replay']), (loads, runs), 'wrapper restores and replays')
+        if forced:
+            start, end = restores[0]
+            require(start, loaded, 'forced restore frame')
+            if end < start:
+                raise RuntimeError('backwards forced restore')
         if 'MISMATCH' in log or any(end <= start for start, end in changes):
             raise RuntimeError('checksum mismatch or empty correction')
         require(runs, sum(end - start for start, end in changes + restores), 'replayed frames')
@@ -65,14 +118,37 @@ def evidence(host, client):
         corrections.extend(changes)
     if not corrections or not replayed:
         raise RuntimeError('no predicted input was corrected')
-    local = set(events(host, 'LOCAL'))
-    received = set(events(client, 'RECEIVED'))
-    matches = set(events(client, 'MATCH'))
-    last = max(end for _, end in corrections)
-    if not matches <= (local & received) or any(not crc for _, crc in matches):
+    # A comparison at the load frame itself can precede the post-frame
+    # restore. Never qualify it; later frames must follow the restore.
+    before = client.partition('[RFX] FORCED_RESTORE ')[0]
+    if any(frame > loaded for kind in ('RECEIVED', 'MATCH') for frame, _ in events(before, kind)):
+        raise RuntimeError('CRC before forced restore')
+    checksums = {}
+
+    def frames(log, kind):
+        result = set()
+        for frame, crc in events(log, kind):
+            if checksums.setdefault(frame, crc) != crc:
+                raise RuntimeError(f'conflicting CRC at frame {frame}')
+            result.add(frame)
+        return result
+
+    local = frames(host, 'LOCAL')
+    received = frames(client, 'RECEIVED')
+    matches = frames(client, 'MATCH')
+    if not matches <= (local & received) or any(not checksums[f] for f in matches):
         raise RuntimeError('missing or zero peer CRC')
-    if len({frame for frame, _ in matches if frame > last}) < 3:
+    matches = sorted(frame for frame in matches if frame > loaded)
+    last = max(end for _, end in corrections)
+    if sum(frame > last for frame in matches) < 3:
         raise RuntimeError('insufficient CRC checks after correction')
+    # Allow startup alignment and one host CRC still in flight at QUIT.
+    # Bound clock skew to three check periods, well inside the 45-frame tail.
+    first, final = matches[0], matches[-1]
+    if (first - loaded > 15 or any(b - a != 5 for a, b in zip(matches, matches[1:]))
+            or max(received) != final or max(local) > final + 5
+            or abs(loaded + client_trace['retained'] - final) > 15):
+        raise RuntimeError('incomplete CRC coverage through client exercise')
     return dict(corrections=len(corrections), corrected_frames=replayed, matched_checksums=len(matches))
 
 
@@ -124,27 +200,30 @@ def start(stack, home, port, server, diagnostic, wrapper, core, pilot, rom):
 
 def exercise(host, client, pilot):
     peers = dict([host, client])
-    pending = {fd: b'' for fd in peers.values()}
+    traces = {fd: Trace(fd) for fd in peers.values()}
+    clock = traces[client[1]].counts
     deadline = time.monotonic() + 20
-    frames = 0
 
-    def advance(target):
-        nonlocal frames
-        while frames < target:
+    def pump(timeout):
+        ready, _, _ = select.select(list(traces), [], [], timeout)
+        for fd in ready:
+            traces[fd].drain()
+
+    def advance(count):
+        target = clock['retained'] + count
+        while clock['retained'] < target:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise RuntimeError('netplay stalled')
-            ready, _, _ = select.select(list(pending), [], [], remaining)
-            for fd in ready:
-                lines = (pending[fd] + os.read(fd, 32768)).split(b'\n')
-                pending[fd] = lines.pop()
-                if len(pending[fd]) > 512 or any(b'_failed ' in line for line in lines):
-                    raise RuntimeError('invalid state transfer trace')
-                if fd == client[1]:
-                    frames += sum(b' retained ' in line for line in lines)
+            pump(remaining)
+
+    nes = pilot.ext == 'nes'
+
+    def check_join():
+        return joined(*[(peer.home / 'log').read_text() for peer in peers], 2 if nes else 1)
 
     advance(45)
-    nes = pilot.ext == 'nes'
+    loaded = check_join()
     values = (b'\x01\x00', b'\x01\x01', b'\x00\x01', b'\x00\x00') if nes else (
         b'\x01', b'\x03', b'\x02', b'\x00')
     for i, expected in enumerate(values * 2):
@@ -153,15 +232,22 @@ def exercise(host, client, pilot):
         # Both peers inject their own local pad 1. NES assigns the client to
         # port two; GB combines the two local devices on one shared port.
         peer.expect(f'SET_INPUT 1 {key} {int(i % 4 < 2)}', r'1\t.+\tnone')
-        advance(frames + 20)
+        advance(20)
         for reader in peers:
             require(reader.read(pilot.address + 3, len(expected)), expected, 'guest joypads')
-    advance(frames + 45)
+    advance(45)
     for peer in peers:
         peer.send('QUIT')
+    deadline = time.monotonic() + 5
+    while any(peer.process.poll() is None for peer in peers):
+        if time.monotonic() >= deadline:
+            raise RuntimeError('netplay shutdown stalled')
+        pump(0.05)
+    counts = [trace.finish() for trace in traces.values()]
     for peer in peers:
-        require(peer.process.wait(timeout=5), 0, 'netplay exit')
-    return evidence(*[(peer.home / 'stderr').read_text() for peer in peers])
+        require(peer.process.returncode, 0, 'netplay exit')
+    require(check_join(), loaded, 'initial load through shutdown')
+    return evidence(*[(peer.home / 'stderr').read_text() for peer in peers], loaded, *counts)
 
 
 def check(diagnostic, core, pilot):

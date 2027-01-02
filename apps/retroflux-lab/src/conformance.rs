@@ -1,5 +1,6 @@
 //! Exercise a trusted software export through the public loader, not the native SDK.
 mod live_ram;
+mod recorded;
 mod rollback;
 
 use std::path::{Path, PathBuf};
@@ -41,6 +42,20 @@ pub(super) fn command() -> Command {
                 .default_value("60")
                 .value_parser(value_parser!(u32).range(1..=10000))
                 .help("Neutral-input steps (1–10000), excluding replay, reset and reload probes"),
+        )
+        .arg(
+            crate::recording::replay_arg()
+                .requires("near")
+                .conflicts_with_all(["frames", "require-state", "require-save", "require-rtc", "require-checkpoints", "require-rollback", "require-live-ram"])
+                .help("Instead check a 60-frame replay window near a recorded milestone"),
+        )
+        .arg(
+            Arg::new("near")
+                .long("near")
+                .value_name("FRAME")
+                .requires("replay-input")
+                .value_parser(value_parser!(u32).range(1..=100_000))
+                .help("Target one-based frame; select the nearest eligible input change within 120 steps"),
         )
         .arg(
             Arg::new("set-option")
@@ -88,6 +103,10 @@ pub(super) fn command() -> Command {
 }
 
 pub(super) fn run(args: &ArgMatches) -> AppResult<()> {
+    if let Some(path) = args.get_one::<PathBuf>("replay-input") {
+        println!("{}", recorded::check(args, path)?);
+        return Ok(());
+    }
     let (mut report, transfer) = with_session(args, |session, probe| check(args, session, probe))?;
     if let Some((checkpoint, replay)) = transfer {
         with_session(args, |session, probe| {
@@ -350,6 +369,7 @@ struct Probe {
     video: Video,
     audio: Audio,
     input: Pad,
+    recorded: Option<retroflux_recording::Frame>,
     mode: Mode,
 }
 
@@ -358,7 +378,10 @@ impl Probe {
         Host {
             video: &mut self.video,
             audio: &mut self.audio,
-            input: &mut self.input,
+            input: match &mut self.recorded {
+                Some(frame) => frame,
+                None => &mut self.input,
+            },
             av: &mut self.mode,
         }
     }

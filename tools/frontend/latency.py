@@ -2,11 +2,10 @@
 
 from collections import Counter
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
-from .checks import require
+from .checks import require, warmup
 from .session import launch
 
 
@@ -60,7 +59,7 @@ def measure(app, wrapper, core, pilot, mode):
     def prepare(home, env):
         for role in ('primary', 'secondary'):
             path = home / f'{role}.dylib'
-            shutil.copyfile(core, path)
+            path.write_bytes(core)
             env['TRACE_' + role.upper()] = str(path)
         env.update(TRACE_WRAPPER=str(home / 'pilot_libretro.dylib'), TRACE_LOG=str(home / 'trace'),
                    TRACE_OFFSET=str((pilot.address & 0xfff) + 2))
@@ -71,7 +70,10 @@ def measure(app, wrapper, core, pilot, mode):
                     run_ahead_secondary_instance=mode == 'secondary',
                     preemptive_frames_enable=mode == 'preemptive')
     with launch(app, wrapper, pilot.content(), settings=settings, prepare=prepare) as ra:
-        ra.run(30)
+        warmup(ra, pilot, frames=30)
+        if pilot.ext != 'nes':
+            ra.expect('GET_CORE_OPTION retroflux_gb_mix_frames',
+                      r'retroflux_gb_mix_frames\tDisabled\t[^\t]*\t[^\t]+')
         ra.write(pilot.address, 0x5a)
         ra.run(8)  # Replace preemptive history from before the mailbox write.
         before = ra.read(pilot.address, 3)[2]
@@ -93,14 +95,18 @@ def measure(app, wrapper, core, pilot, mode):
         return dict(counts), deltas
 
 
-def check(app, core, pilot):
+def tracer():
     with tempfile.TemporaryDirectory() as tmp:
-        wrapper = Path(tmp) / 'wrapper.dylib'
-        build(wrapper)
-        counts, baseline = measure(app, wrapper, core, pilot, 'baseline')
-        require(baseline, [1] * 6, 'retained interrupt counter deltas')
-        result = {'baseline': counts}
-        for mode in ('single', 'secondary', 'preemptive'):
-            result[mode], deltas = measure(app, wrapper, core, pilot, mode)
-            require(deltas, baseline, f'{mode} vs baseline interrupt counter deltas')
-        return result
+        path = Path(tmp) / 'wrapper.dylib'
+        build(path)
+        return path.read_bytes()
+
+
+def check(app, core, pilot, wrapper):
+    counts, baseline = measure(app, wrapper, core, pilot, 'baseline')
+    require(baseline, [1] * 6, 'retained interrupt counter deltas')
+    result = {'baseline': counts}
+    for mode in ('single', 'secondary', 'preemptive'):
+        result[mode], deltas = measure(app, wrapper, core, pilot, mode)
+        require(deltas, baseline, f'{mode} vs baseline interrupt counter deltas')
+    return result

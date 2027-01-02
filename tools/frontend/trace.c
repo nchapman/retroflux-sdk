@@ -86,8 +86,11 @@ void retro_set_environment(retro_environment_t cb) {
 
 static int16_t observe_input(unsigned port, unsigned device, unsigned index, unsigned id) {
    int16_t value = input(port, device, index, id);
-   if (!port && device == RETRO_DEVICE_JOYPAD && !index && id == RETRO_DEVICE_ID_JOYPAD_MASK)
+   if (!port && device == RETRO_DEVICE_JOYPAD && !index && id == RETRO_DEVICE_ID_JOYPAD_MASK) {
+      if (mask != -1 && mask != (uint16_t)value)
+         fail("conflicting joypad masks within a frame");
       mask = (uint16_t)value;
+   }
    return value;
 }
 

@@ -159,6 +159,33 @@ All loads use the same mapped library. Test [native checkpoint exchange](conform
 across actual targets too. This command doesn't start RetroArch, transmit
 data or qualify a netplay transport.
 
+## Recorded recovery
+
+Use `--replay-input PATH --near FRAME` instead of `--frames` and the
+`--require-*` flags. Supply matching `--content` for a content-bound route.
+Lab verifies the recording and picks the nearest input change within 120
+frames of the one-based target (1–100000), preferring the earlier tie. The
+first sample doesn't count as a change. The change starts a 60-frame window.
+The [shared route runner](retroarch-pilots.md#recorded-recovery-and-compatibility-matrix)
+selects the target and options for GB, GBC and NES.
+
+Lab runs the recorded prefix from boot, snapshots at the cut and compares
+these runs with the uninterrupted candidate window:
+
+- Restore ordinary state with current storage, then restore both at the cut.
+- Run two speculative steps, restore and continue, for both the local
+  checkpoint and a fresh load of the same library using `SameBinary`.
+- Predict held input from the previous step, restore and replay the actual
+  inputs: two frames locally, then three in each independent peer run (one
+  visible, one muted). Each prediction must change rollback state.
+
+Each continuation must match through the end of the window. Lab compares
+rollback bytes, storage, AV mode and visible output as in corrected input
+replay. The result reports the selected `first_frame`, recording and content
+identities, window length, peer correction length and whether save or RTC
+bytes differ between the window endpoints. It doesn't assert that the
+candidate reached the reference's milestone or that storage survives exit.
+
 ## Generate RetroArch metadata
 
 Use the [Pulse declaration](../cores/pulse-libretro/core-info.toml) as a

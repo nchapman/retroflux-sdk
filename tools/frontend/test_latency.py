@@ -1,11 +1,28 @@
 """Trace validation must reject successful-looking fallback runs."""
 
+from contextlib import nullcontext
+import io
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from . import latency
 from .latency import verify_frame
+from .pilots import PILOTS
+from .session import Frontend
 
 
 class LatencyTests(unittest.TestCase):
+    def test_blending_must_be_disabled_before_measurement(self):
+        ra = Frontend(SimpleNamespace(stdin=io.BytesIO()), None)
+        ra.buffer = (b'RUN_FRAMES 30\n40000\t8000\t78000\t0\tsystem\trw\tlittle\tWRAM\n'
+                     b'48000\t4000\t7c000\t0\tvideo\trw\tlittle\tVRAM\n'
+                     b'e000\t1000\t7f000\t0\tother\trw\tlittle\t\nc000\t1000\t7f000\t0\tother\trw\tlittle\t\n'
+                     b'GET_STATUS PAUSED Retroflux GB,probe\nretroflux_gb_mix_frames\tEnabled\tBlend\tDisabled|Enabled\n')
+        with patch.object(latency, 'launch', return_value=nullcontext(ra)), \
+                self.assertRaisesRegex(RuntimeError, 'Disabled'):
+            latency.measure(None, None, None, PILOTS['gbc'], 'baseline')
+
     def test_single_wraps_then_undoes_speculation(self):
         trace = ['a x retained 254 255 256', 'a x save 255 255 1',
                  'a x speculative 255 0 256', 'a x speculative 0 1 256',

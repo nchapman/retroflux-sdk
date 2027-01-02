@@ -137,13 +137,13 @@ fn warm_up(
     Ok((state, storage))
 }
 
-fn capture(session: &mut LibretroSession, probe: &mut Probe) -> AppResult<Checkpoint> {
+pub(super) fn capture(session: &mut LibretroSession, probe: &mut Probe) -> AppResult<Checkpoint> {
     session
         .capture_checkpoint(&mut probe.host(), CheckpointKind::Rollback)
         .map_err(|e| format!("rollback capture: {e}").into())
 }
 
-fn bytes(state: &Checkpoint) -> &[u8] {
+pub(super) fn bytes(state: &Checkpoint) -> &[u8] {
     state
         .rollback_bytes()
         .expect("captured with rollback context")
@@ -151,14 +151,14 @@ fn bytes(state: &Checkpoint) -> &[u8] {
 
 // Only the transfer boundary needs a full snapshot. Avoid retaining multiple
 // potentially large buffers while checking every subsequent frame.
-struct Boundary {
-    output: (blake3::Hash, blake3::Hash, Option<AvInfo>),
-    storage: (blake3::Hash, blake3::Hash),
-    checkpoint: blake3::Hash,
+pub(super) struct Boundary {
+    pub(super) output: (blake3::Hash, blake3::Hash, Option<AvInfo>),
+    pub(super) storage: (blake3::Hash, blake3::Hash),
+    pub(super) checkpoint: blake3::Hash,
 }
 
 impl Boundary {
-    fn read(session: &mut LibretroSession, probe: &mut Probe) -> AppResult<Self> {
+    pub(super) fn read(session: &mut LibretroSession, probe: &mut Probe) -> AppResult<Self> {
         let output = probe.output();
         let storage = Storage::read(session, probe)?;
         let checkpoint = capture(session, probe)?;

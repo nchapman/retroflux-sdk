@@ -3,7 +3,9 @@
 Keep three results separate: [Lab's compiled RAM check](export-conformance.md#live-ram),
 RetroArch's address translation below, and actual frontend execution. They
 are not interchangeable. Use only trusted source, compilers and libraries.
-All tests here use generated diagnostic cartridges, no firmware or accounts.
+Frontend checks use generated diagnostics, no firmware or accounts. The
+[recorded replay check](#recorded-recovery-and-compatibility-matrix) is
+separate and requires explicit access to matching content.
 
 ## Check RetroArch's address translation
 
@@ -102,21 +104,26 @@ gb=../retroflux-gb/target/release/libretroflux_gb_libretro.dylib
 mise run state:frontend -- --app "$app" pilots --nes "$nes" --gb "$gb"
 ```
 
-Omit one core or repeat `--case` to narrow a run. Expect 15 JSON lines for
-the full matrix, each with executable, core and content SHA-256. Require a
-zero exit, not just a partial report. The [runner](../tools/frontend/session.py)
-checks the app signature at the command entry point, copies the bundle and
-library into a fresh portable installation for each launch, and isolates
-HOME, XDG roots, options, saves and system files. It blocks IP connections,
-binds and reads under the user's home. Use only generated diagnostics and
-trusted native code. A window can open and the null joypad driver can fall
+Omit one core or repeat `--case` with distinct cases to narrow a run. For a
+full run require exit zero and exactly the five cases below for **each** of
+`nes`, `gb` and `gbc`. Each JSON line includes executable, core and content
+SHA-256; latency adds the tracer digest. The [runner](../tools/frontend/session.py)
+checks the source bundle signature and pins every staged executable to
+`cc4421b8fc7243e4da372015599552b81de62253903f6d02e14ca310a61ecb46`.
+It snapshots core and tracer bytes once and uses a fresh portable installation,
+HOME, XDG roots, options, saves and system files per launch. The profile blocks
+IP connections, binds and reads under the account and environment homes.
+This is targeted isolation, not a filesystem allowlist. Use only generated
+diagnostics and trusted native code. A window can open and the null joypad driver can fall
 back to SDL2. This does not test display or audio hardware.
 
 The [checks](../tools/frontend/checks.py) pause with `RUN_FRAMES`, delimit the
 multiline memory map with `GET_STATUS`, require a nonempty slot file and
 accept successful slot and rewind replies without a final newline. The
 nightly ran the following cases on NES `9468b2f` and GB `3b75347` (both DMG
-and CGB), without installing any core info files. All 15 passed.
+and CGB), without installing any core info files. All 15 passed. Repeated
+with GB `2209b00` and exact map/status checks in **every** launch, including
+narrowed runs. All 15 passed again.
 
 | Case | Evidence per guest |
 | --- | --- |
@@ -142,7 +149,9 @@ produced 12 speculative steps and six save/restore pairs in the measured
 runs. The secondary restored into **different** code and RAM. Two-frame
 [preemption](https://github.com/libretro/RetroArch/blob/26292d0e942e860a358bbf426378f5517cfe723d/runahead.c#L2922-L3012)
 restored twice and replayed four frames. A silent fallback fails. This
-verifies scheduling and state transfers, not end-to-end latency.
+verifies scheduling, callback masks and sampled counter restoration, not
+guest consumption of input or end-to-end latency. The tracer rejects conflicting
+masks within a frame and the runner reads back the GB frame mixing option.
 
 ## Additional exports
 
@@ -178,7 +187,9 @@ the stock server here: [its host socket](https://github.com/libretro/RetroArch/b
 can bind wildcard addresses even with a localhost client. A macOS sandbox
 port rule alone did not prevent this. The [task](../tools/frontend/netplay.py)
 requires the exact audited arm64 binary and a separate sandbox per peer.
-It is not run by `check`, which tests the evidence parser offline.
+Run only on a trusted single-user machine. Loopback confinement doesn't
+authenticate peers or reserve the port continuously. `check` tests only the
+evidence parser offline.
 
 ```sh
 mise run state:netplay -- --diagnostic "$diagnostic" --nes "$nes" --gb "$gb"
@@ -204,7 +215,59 @@ transitions: separate A buttons on two NES ports, or A and B on a shared GB
 port (not link cable emulation). With checks every five frames, each guest
 had one initial client state transfer, four corrections covering eight
 replayed frames, 49 matching nonzero checksums and no reported mismatches
-or additional sync loads. Counts can vary with scheduling. Require actual
-correction and at least three distinct checked frames after the last one.
+or additional sync loads on the repeat with GB `2209b00`. Counts can vary
+with scheduling. The runner checks player assignments before sending inputs,
+correlates the accepted load with the forced restore, and reconciles restores
+and replay counts with both wrapper traces through shutdown. A forced rewind
+alone does not prove a load. It excludes the load frame, requires continuous
+five-frame checks through the exercise (allowing startup and shutdown skew),
+and requires at least three checks after the last correction. The settled
+inputs do not identify which individual transition caused a correction.
 These local results do not qualify Internet play or change the published
 `.info` rating of `basic`.
+
+## Recorded recovery and compatibility matrix
+
+Build Lab in this SDK checkout. Inventory reads only the [reviewed recordings](regressions.md),
+not games, local configuration or cores. It checks the file pins and logical
+checksums, then counts routes with an input change within 120 frames of the
+reviewed milestone and at least 60 frames including that change.
+
+```sh
+mise exec -- cargo build --locked --release -p retroflux-lab
+for id in nes gb gbc; do mise run state:gameplay -- "$id" --inventory; done
+```
+
+Of 100 verified recordings per guest, 92 NES, 86 GB and 84 GBC routes met
+those input criteria. The other 38 are **blocked for this window**, not
+emulation mismatches. Inventory alone does not run any gameplay.
+
+For an authorized offline replay, pass a trusted standalone release export
+and the directory containing the exact files in the shared plan (including
+`.zst`). The runner uses a snapshot of the export. No local configuration,
+model, network service or reference binary is needed. Omit `--case` to
+attempt the whole guest set. Keep reports and stderr private.
+
+```sh
+mise run state:gameplay -- gb --core "$gb" --library "$GB_LIBRARY" \
+  --case super-mario-land > recorded.jsonl
+mise run state:matrix -- stock.jsonl loopback.jsonl recorded.jsonl > matrix.md
+```
+
+The runner selects the reference mixer on NES. GB uses Manual colorization,
+color correction and frame mixing disabled, emulated RTC and rumble level 0.
+These are recovery settings, **not** changes to acceptance locks. Lab checks
+content identity on each load and [compares a recorded window](export-conformance.md#recorded-recovery).
+Missing content, timeouts and absent windows are blocked. Lab rejection,
+including an ineffective prediction, fails the check; inspect stderr rather
+than assuming a gameplay difference. Exit 2 means blocked or invalid, 1 failed,
+0 passed. Always reconcile the selected IDs and exit code.
+
+The [matrix](../tools/frontend/matrix.py) accepts one or more JSONL files from
+`state:frontend`, `state:netplay` and `state:gameplay` (not inventory). It
+rejects duplicate cases, inconsistent builds per guest and malformed evidence.
+It counts only supplied records; an absent result is not a pass. Save and
+RTC change counts compare the two endpoints; unchanged or absent storage
+does not establish persistence coverage. A successful recovery check is not
+a reference comparison, an actual frontend gameplay run or a test of game-specific
+cheats. Keep the ports' own frozen acceptance and lifecycle gates.

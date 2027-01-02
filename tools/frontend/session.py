@@ -1,14 +1,18 @@
 """Run one trusted RetroArch nightly in a fresh portable macOS installation."""
 
+import hashlib
 import os
+import pwd
 from pathlib import Path
 import re
 import select
-import shutil
 import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
+
+
+NIGHTLY_SHA256 = 'cc4421b8fc7243e4da372015599552b81de62253903f6d02e14ca310a61ecb46'
 
 
 class Frontend:
@@ -118,10 +122,17 @@ OFFLINE = '''(deny network-outbound (remote ip "*:*"))
 
 def sandbox(home, network=OFFLINE):
     # The Cocoa frontend can look up the real home independently of HOME.
-    return ['/usr/bin/sandbox-exec', '-D', f'WORK={home}', '-D', f'USER_HOME={Path.home().resolve()}', '-p', f'''
+    try:
+        account = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError as exc:
+        raise RuntimeError('cannot determine account home') from exc
+    if not account.is_absolute():
+        raise RuntimeError('invalid account home')
+    return ['/usr/bin/sandbox-exec', '-D', f'WORK={home}', '-D', f'USER_HOME={account.resolve()}',
+            '-D', f'ENV_HOME={Path.home().resolve()}', '-p', f'''
         (version 1)(allow default)
         {network}
-        (deny file-read* (subpath (param "USER_HOME")))
+        (deny file-read* (subpath (param "USER_HOME")) (subpath (param "ENV_HOME")))
         (deny file-write* (require-all (require-not (subpath (param "WORK")))
                                        (require-not (subpath "/dev"))))''']
 
@@ -132,12 +143,17 @@ def start(app, core, content, *, settings=None, prepare=None):
         home = Path(tmp)
         bundle = home / 'RetroArch.app'
         subprocess.run(['/usr/bin/ditto', app, bundle], check=True, timeout=60)
+        exe = bundle / 'Contents/MacOS/RetroArch'
+        with exe.open('rb') as f:
+            actual = hashlib.file_digest(f, 'sha256').hexdigest()
+        if actual != NIGHTLY_SHA256:
+            raise RuntimeError(f'unexpected staged RetroArch SHA-256: {actual}')
         (home / 'portable.txt').touch()
         library = home / 'pilot_libretro.dylib'
-        shutil.copyfile(core, library)
+        library.write_bytes(core)
         config = configure(home, settings or {})
         env = environment(home)
-        args = [bundle / 'Contents/MacOS/RetroArch', '-v', '--log-file', home / 'retroarch.log',
+        args = [exe, '-v', '--log-file', home / 'retroarch.log',
                 '-c', config, '-L', library]
         if content is not None:
             suffix, data = content

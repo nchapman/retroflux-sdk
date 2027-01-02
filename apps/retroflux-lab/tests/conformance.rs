@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -25,17 +26,57 @@ fn pulse() -> Command {
     core(PATH.get_or_init(|| support::build_core("retroflux-pulse-libretro")))
 }
 
-fn diagnostic(scenario: &str, frames: u32) -> Command {
+fn fixture(scenario: &str) -> Command {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     let mut cmd = core(PATH.get_or_init(|| support::build_core("retroflux-test-core")));
-    cmd.env("RETROFLUX_SCENARIO", scenario)
-        .arg("--frames")
-        .arg(frames.to_string());
+    cmd.env("RETROFLUX_SCENARIO", scenario);
     cmd
 }
 
+fn diagnostic(scenario: &str, frames: u32) -> Command {
+    let mut cmd = fixture(scenario);
+    cmd.arg("--frames").arg(frames.to_string());
+    cmd
+}
+
+fn run_lab(cmd: &mut Command, timeout: Duration) -> std::process::Output {
+    use std::process::{Output, Stdio};
+
+    // Build fixtures before starting the deadline. Files keep even noisy native
+    // diagnostics from blocking on a full pipe while we wait for Lab to exit.
+    let dir = support::TestDir::new("conformance-output");
+    let stdout = dir.0.join("stdout");
+    let stderr = dir.0.join("stderr");
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&stdout).unwrap())
+        .stderr(fs::File::create(&stderr).unwrap())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Output {
+                status,
+                stdout: fs::read(stdout).unwrap(),
+                stderr: fs::read(stderr).unwrap(),
+            };
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    child.wait().unwrap();
+    panic!("Lab deadline exceeded: {cmd:?}");
+}
+
+#[test]
+#[should_panic(expected = "Lab deadline exceeded")]
+fn expired_deadline_never_returns_a_conformance_result() {
+    run_lab(lab().arg("--help"), Duration::ZERO);
+}
+
 fn passed(cmd: &mut Command) -> Value {
-    let output = cmd.output().unwrap();
+    let output = run_lab(cmd, Duration::from_secs(60));
     assert!(output.status.success(), "{cmd:?}: {output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["status"], "passed");
@@ -43,7 +84,7 @@ fn passed(cmd: &mut Command) -> Value {
 }
 
 fn failed(cmd: &mut Command, reason: &str) {
-    let output = cmd.output().unwrap();
+    let output = run_lab(cmd, Duration::from_secs(60));
     assert!(
         matches!(output.status.code(), Some(1 | 2)),
         "{cmd:?}: {output:?}"
@@ -51,6 +92,76 @@ fn failed(cmd: &mut Command, reason: &str) {
     assert!(output.stdout.is_empty(), "{output:?}");
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(error.contains(reason), "{cmd:?}: {error}");
+}
+
+fn recorded_route(path: &Path, content: [u8; 32], edge: bool) {
+    use retroflux_recording::{Frame, Recording};
+    let mut recording = Recording::create(path, content).unwrap();
+    for i in 0..80 {
+        let mut input = Frame::default();
+        input.0[1] = u8::from(edge && (8..15).contains(&i));
+        recording.push(input).unwrap();
+    }
+    recording.publish(80, |_| Ok(())).unwrap();
+}
+
+#[test]
+fn recorded_window_corrects_a_real_input_edge_and_checks_the_retained_tail() {
+    let dir = support::TestDir::new("recorded");
+    let input = dir.0.join("route.rfr");
+    recorded_route(
+        &input,
+        retroflux_recording::content_id(None::<&[u8]>).unwrap(),
+        true,
+    );
+    let run = |scenario: &str| {
+        let mut cmd = fixture(scenario);
+        cmd.args(["--near", "10", "--replay-input"]).arg(&input);
+        cmd
+    };
+    let report = passed(&mut run("state-context-checkpoints"));
+    assert_eq!(report["first_frame"], 9);
+    assert_eq!(report["window_frames"], 60);
+    assert_eq!(report["corrected_frames"], 3);
+    assert_eq!(report["save_changed"], true);
+    assert_eq!(report["rtc_changed"], true);
+    assert!(!report.to_string().contains("route.rfr"));
+    for (suffix, error) in [
+        ("ignored", "prediction did not change"),
+        ("audio", "audio differs"),
+        ("bytes", "checkpoint differs"),
+        ("muted-tail", "audio differs"),
+        ("leak", "RTC storage changed"),
+        ("fresh", "save RAM changed"),
+    ] {
+        failed(
+            &mut run(&format!("state-context-checkpoints-{suffix}")),
+            error,
+        );
+    }
+}
+
+#[test]
+fn recorded_window_requires_matching_content_and_an_input_change_with_a_suffix() {
+    let dir = support::TestDir::new("recorded-invalid");
+    for (name, content, edge, reason) in [
+        ("wrong", [1; 32], true, "different content"),
+        (
+            "static",
+            retroflux_recording::content_id(None::<&[u8]>).unwrap(),
+            false,
+            "input edge",
+        ),
+    ] {
+        let path = dir.0.join(name);
+        recorded_route(&path, content, edge);
+        failed(
+            fixture("state-context-checkpoints")
+                .args(["--near", "10", "--replay-input"])
+                .arg(path),
+            reason,
+        );
+    }
 }
 
 #[test]
